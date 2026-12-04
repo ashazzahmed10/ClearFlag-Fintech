@@ -31,13 +31,17 @@ Every feature uses only information from **before** the payment, so the same log
 │   ├── 02_build_features.py    Step 2: build the feature table + lift report
 │   ├── 03_inspect_ids.py       Step 2b: check how payee IDs link to the D3 payee tables
 │   ├── 04_train_model.py       Steps 4-5: rules baseline, model, leaderboard file
-│   └── 05_explain.py           Step 6: risk 0-100, allow/verify/hold, top-3 reasons (EN + KN)
+│   ├── 05_explain.py           Step 6: risk 0-100, allow/verify/hold, top-3 reasons (EN + KN)
+│   ├── 06_export_demo.py       Step 8: small extra files for live demos (demo_features, banks)
+│   └── serve_api.py            Step 8: start the API + demo page on your laptop
 ├── src/clearflag/
 │   ├── config.py               dates, channels, table paths: change settings here
 │   ├── db.py                   finding the data, DuckDB helpers
 │   ├── features.py             all feature SQL (past-only windows, joins)
 │   ├── model.py                rules baseline, LightGBM training, scoring helpers
 │   ├── explain.py              risk bands and reason sentences (English + Kannada)
+│   ├── api.py                  the API the phone app and bank dashboard call
+│   ├── static/demo.html        built-in demo page (phone screen + bank queue)
 │   └── report.py               lift report (which features separate fraud)
 ├── tests/
 │   ├── mock_data.py            small fake dataset with the same columns as D5
@@ -87,8 +91,38 @@ The data is large (D5 alone has 67M transactions), so run on Kaggle where it alr
 !python scripts/05_explain.py --features outputs --model outputs --out outputs
 ```
 
+7. Extra files for the live demo (~2 minutes):
+
+```bash
+!python scripts/06_export_demo.py --features outputs --out outputs
+```
+
 The data folder is found automatically. If not, add `--data /kaggle/input/...`.
 Outputs (`features_train.parquet`, `features_eval.parquet`, logs) go to the `--out` folder. Download the `*_log.txt` files to share results.
+
+## Running the API (on your laptop)
+
+Put these files from Kaggle's `outputs/` into one folder, e.g. `outputs/`:
+`model.txt`, `model_meta.json`, `calibration.json`, `explained_payments.parquet`,
+and if you have them `demo_features.parquet` and `banks.json` (from step 7).
+
+```bash
+pip install -r requirements.txt
+python scripts/serve_api.py --model-dir outputs
+```
+
+Open http://localhost:8000 for the demo page, or http://localhost:8000/docs for every endpoint.
+A phone on the same Wi-Fi reaches it at `http://<laptop IP>:8000`.
+
+| Endpoint | Who uses it | What it does |
+|---|---|---|
+| `POST /api/score` | phone app | score a payment live: `{"amount": 48000, "on_call": true, "first_time_payee": true, "lang": "kn"}` → risk 0-100, action, top-3 reasons |
+| `GET /api/payments?action=hold&bank_id=...` | bank dashboard | review queue with reasons |
+| `GET /api/payments/{txn_id}` | both | one scored payment |
+| `GET /api/summary` | bank dashboard | counts per action and bank, most common reasons |
+| `GET /api/examples` | demo | ready-made HOLD / VERIFY / ALLOW payments |
+
+Without `demo_features.parquet`, `/api/score` only knows the switches you send, so its scores are rougher. Stored payments are always exact.
 
 ## Running the tests
 
@@ -114,7 +148,8 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 - [x] Risk 0–100, allow/verify/hold and top-3 reasons in English and Kannada (`05_explain.py`). Kannada needs a native speaker's check
 - [ ] Leaderboard submission (`txn_id,score`)
 - [ ] S5 call and message features (call from a risky number just before paying)
-- [ ] API, customer app and bank dashboard (Musavir)
+- [x] API + built-in demo page (`serve_api.py`)
+- [ ] Connect the customer app and bank dashboard (Musavir) to the API
 
 ## Working on this repo
 

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClearFlag demo</title>
+<style>
+  :root { --ink:#1c2430; --muted:#667085; --line:#e4e7ec; --bg:#f6f7f9;
+          --allow:#12805c; --verify:#b54708; --hold:#c01048; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         color:var(--ink); background:var(--bg); }
+  header { padding:16px 24px; background:#fff; border-bottom:1px solid var(--line);
+           display:flex; align-items:baseline; gap:12px; }
+  header b { font-size:20px; } header span { color:var(--muted); }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:20px; padding:20px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  label { display:flex; align-items:center; gap:8px; margin:6px 0; }
+  input[type=number] { width:100%; padding:8px; font-size:16px; border:1px solid var(--line);
+                       border-radius:8px; }
+  button { padding:9px 14px; border:0; border-radius:8px; background:var(--ink); color:#fff;
+           font-size:15px; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--ink); border:1px solid var(--line); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .verdict { margin-top:16px; padding:14px; border-radius:10px; color:#fff; }
+  .verdict .big { font-size:28px; font-weight:700; }
+  .allow { background:var(--allow); } .verify { background:var(--verify); }
+  .hold { background:var(--hold); }
+  .pill { display:inline-block; padding:2px 8px; border-radius:99px; color:#fff;
+          font-size:12px; font-weight:600; text-transform:uppercase; }
+  ul.reasons { margin:8px 0 0; padding-left:18px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line);
+           vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .stats { display:flex; gap:12px; margin-bottom:14px; flex-wrap:wrap; }
+  .stat { flex:1; min-width:120px; border:1px solid var(--line); border-radius:10px; padding:10px; }
+  .stat .n { font-size:22px; font-weight:700; } .stat .l { color:var(--muted); font-size:13px; }
+  select { padding:7px; border-radius:8px; border:1px solid var(--line); }
+  .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header><b>ClearFlag</b><span>checks a payment before the money leaves</span></header>
+<main>
+  <section class="card">
+    <h2>Customer's phone: send money</h2>
+    <label>Amount (₹)</label>
+    <input id="amount" type="number" value="25000" min="1">
+    <div style="margin-top:10px">
+      <label><input type="checkbox" id="first_time_payee"> Never paid this person before</label>
+      <label><input type="checkbox" id="new_payee_added"> Payee added just now</label>
+      <label><input type="checkbox" id="on_call"> On a phone call</label>
+      <label><input type="checkbox" id="screen_share"> Screen is being shared</label>
+      <label><input type="checkbox" id="new_device"> First payment from this phone</label>
+      <label><input type="checkbox" id="otp_login"> Logged in with OTP</label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button onclick="score()">Pay</button>
+      <button class="ghost" onclick="scam()">Scam call scenario</button>
+      <select id="lang"><option value="en">English</option><option value="kn">ಕನ್ನಡ</option></select>
+    </div>
+    <div id="verdict"></div>
+    <p class="muted" id="note"></p>
+  </section>
+
+  <section class="card">
+    <h2>Bank dashboard: payments to review</h2>
+    <div class="stats" id="stats"></div>
+    <div class="row" style="margin-bottom:10px">
+      <select id="f_action" onchange="loadQueue()">
+        <option value="hold">HOLD</option><option value="verify">VERIFY</option>
+        <option value="">All stored</option>
+      </select>
+      <select id="f_bank" onchange="loadQueue()"><option value="">All banks</option></select>
+      <span class="muted" id="total"></span>
+    </div>
+    <table><thead><tr><th>Risk</th><th>Payment</th><th>Top reasons</th></tr></thead>
+      <tbody id="queue"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const money = n => n == null ? "" : "₹" + Math.round(n).toLocaleString("en-IN");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const LABEL = {allow:"ALLOW: payment goes through", verify:"VERIFY: extra check before paying",
+               hold:"HOLD: bank reviews before the money moves"};
+
+async function score() {
+  const body = {amount: Number($("amount").value), lang: $("lang").value};
+  for (const k of ["first_time_payee","new_payee_added","on_call","screen_share","new_device","otp_login"])
+    body[k] = $(k).checked;
+  const r = await fetch("/api/score", {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) { $("verdict").innerHTML = `<p>${esc(d.detail)}</p>`; return; }
+  $("verdict").innerHTML = `<div class="verdict ${d.action}">
+      <div class="big">${d.risk}/100</div><div>${LABEL[d.action]}</div>
+      ${d.reasons.length ? `<ul class="reasons">${d.reasons.map(x => `<li>${esc(x.text)}</li>`).join("")}</ul>` : ""}
+    </div>`;
+  $("note").textContent = d.full_clues ? "" :
+    "Note: no demo_features.parquet loaded, so this score uses only the switches above.";
+}
+function scam() {
+  $("amount").value = 48000;
+  for (const k of ["first_time_payee","new_payee_added","on_call","screen_share"]) $(k).checked = true;
+  score();
+}
+async function loadSummary() {
+  const d = await (await fetch("/api/summary")).json();
+  const a = d.actions || {};
+  $("stats").innerHTML = [["Payments scored", d.n_payments], ["HOLD", a.hold], ["VERIFY", a.verify], ["ALLOW", a.allow]]
+    .map(([l, n]) => `<div class="stat"><div class="n">${(n ?? 0).toLocaleString("en-IN")}</div><div class="l">${l}</div></div>`).join("");
+  for (const b of d.banks || [])
+    $("f_bank").insertAdjacentHTML("beforeend", `<option value="${esc(b.bank_id)}">${esc(b.bank_name || b.bank_id)}</option>`);
+}
+async function loadQueue() {
+  const q = new URLSearchParams({limit: 30, lang: $("lang").value});
+  if ($("f_action").value) q.set("action", $("f_action").value);
+  if ($("f_bank").value) q.set("bank_id", $("f_bank").value);
+  const d = await (await fetch("/api/payments?" + q)).json();
+  $("total").textContent = `${d.total.toLocaleString("en-IN")} payments`;
+  $("queue").innerHTML = d.items.map(p => `<tr>
+      <td><span class="pill ${p.action}">${p.action}</span><br><b>${p.risk}</b></td>
+      <td>${money(p.amount)} via ${esc(p.channel_std)}<br><span class="muted">${esc(p.txn_id)}<br>${esc(p.bank_name || p.bank_id)} · ${esc(p.ts)}</span></td>
+      <td><ul class="reasons">${p.reasons.map(x => `<li>${esc(x.text)}</li>`).join("")}</ul></td>
+    </tr>`).join("");
+}
+$("lang").onchange = () => { loadQueue(); if ($("verdict").innerHTML) score(); };
+loadSummary(); loadQueue();
+</script>
+</body>
+</html>
