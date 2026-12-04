@@ -25,7 +25,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
 
 from clearflag import explain, model  # noqa: E402
 from clearflag.db import Tee  # noqa: E402
@@ -99,10 +98,13 @@ def main():
         np.flatnonzero(action != "allow"),
         rng.choice(allow_idx, size=min(args.allow_sample, allow_idx.size), replace=False),
     ])
-    chosen = pd.DataFrame({"txn_id": ids[pick], "risk": risk[pick], "action": action[pick],
-                           "raw_score": raws[pick]})
     import duckdb
+    import pyarrow as pa
 
+    chosen = pa.table({"txn_id": pa.array(ids[pick].astype(str).tolist()),
+                       "risk": pa.array(risk[pick].tolist()),
+                       "action": pa.array(action[pick].astype(str).tolist()),
+                       "raw_score": pa.array(raws[pick].tolist())})
     con = duckdb.connect()
     con.register("chosen", chosen)
     df = con.execute(
