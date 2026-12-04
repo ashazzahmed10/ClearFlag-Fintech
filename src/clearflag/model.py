@@ -23,6 +23,9 @@ NOT_FEATURES = {
     "txn_id", "account_id", "ts", "period", "is_fraud", "report_date",
     "label_complaint", "complaint_category", "payee_ref", "sample_weight",
     "balance_before",  # same information as share_of_balance, but in rupees
+    # counts every tap in the app session, including taps AFTER the payment;
+    # a live system would not know those yet, so it is a small leak of the future
+    "sess_events_count",
 }
 
 # App-session clues. Two of the five banks (incl. the co-op bank) have no app data;

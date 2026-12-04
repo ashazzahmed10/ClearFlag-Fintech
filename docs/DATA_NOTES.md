@@ -152,4 +152,4 @@ The first full D5 run with payee linking stopped at the last step: `OutOfMemoryE
 - Features use only rows with a timestamp strictly before the payment. Same-second payments do not see each other, and for Meridian (date only) the same day is excluded.
 - Snapshot fields (account status, lien amount, KYC risk rating, S5 FRI tier and complaint counts) are as of the data cut and are not used for earlier payments.
 - `report_date` is a label field, never a feature.
-- Session `events_count` covers the whole session, including after the payment. It is kept for now but marked as a mild leakage risk.
+- Session `events_count` covers the whole session, including after the payment. It was the 3rd most used clue (6.8%) in the first model, so it is now excluded from the model (`model.NOT_FEATURES`).
