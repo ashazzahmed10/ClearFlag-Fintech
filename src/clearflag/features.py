@@ -66,14 +66,24 @@ def build_history(con, account_sample=1.0):
     )
 
 
-def build_account_features(con):
-    """Step 2: is this payment normal for this account?"""
+def build_rolling_features(con):
+    """Steps 2-3: rolling history features, computed in two passes into ONE table
+    (no big joins later, which is what ran out of disk on the full data).
+
+    Pass 1 (roll1), per payment:
+        is this normal for this account?   counts and amounts in the last 1h/24h/7d/90d
+        this account's history with this payee   first-time payee, repeat payments
+    Pass 2 (roll), using pass-1 columns, transfers only:
+        how many brand-new payees this account started paying recently
+        payee side: how busy is the payee, how many new payers are arriving
+        (mule accounts suddenly receive from many first-time payers)
+    """
     _step(
         con,
-        "f_acct",
+        "roll1",
         f"""
-        CREATE OR REPLACE TABLE f_acct AS
-        SELECT txn_id,
+        CREATE OR REPLACE TABLE roll1 AS
+        SELECT h.*,
                count(*)     OVER w_all AS acct_n_prior,
                max(ts)      OVER w_all AS acct_prev_ts,
                count(*)     OVER w90   AS acct_n_90d,
@@ -83,77 +93,65 @@ def build_account_features(con):
                count(*)     OVER w24   AS acct_n_24h,
                COALESCE(sum(amount) OVER w24, 0) AS acct_sum_24h,
                count(*)     OVER w1    AS acct_n_1h,
-               COALESCE(sum(amount) OVER w1, 0)  AS acct_sum_1h
-        FROM hist
-        WINDOW w_all AS {_w('account_id', None)},
-               w90   AS {_w('account_id', '90 DAYS')},
-               w7    AS {_w('account_id', '7 DAYS')},
-               w24   AS {_w('account_id', '24 HOURS')},
-               w1    AS {_w('account_id', '1 HOUR')}
-        """,
-    )
-
-
-def build_payee_history(con):
-    """Step 3: this account's history with this payee."""
-    _step(
-        con,
-        "f_pay",
-        f"""
-        CREATE OR REPLACE TABLE f_pay AS
-        SELECT txn_id, account_id, bank_id, cp_identifier, ts, amount, is_transfer,
+               COALESCE(sum(amount) OVER w1, 0)  AS acct_sum_1h,
                count(*) OVER wp_all AS pay_n_prior,
                min(ts)  OVER wp_all AS pay_first_ts,
                count(*) OVER wp24   AS pay_n_24h,
                COALESCE(sum(amount) OVER wp24, 0) AS pay_sum_24h,
                COALESCE(sum(amount) OVER wp7, 0)  AS pay_sum_7d
-        FROM hist
-        WINDOW wp_all AS {_w('account_id, cp_identifier', None)},
+        FROM hist h
+        WINDOW w_all  AS {_w('account_id', None)},
+               w90    AS {_w('account_id', '90 DAYS')},
+               w7     AS {_w('account_id', '7 DAYS')},
+               w24    AS {_w('account_id', '24 HOURS')},
+               w1     AS {_w('account_id', '1 HOUR')},
+               wp_all AS {_w('account_id, cp_identifier', None)},
                wp24   AS {_w('account_id, cp_identifier', '24 HOURS')},
                wp7    AS {_w('account_id, cp_identifier', '7 DAYS')}
         """,
     )
-    # How many brand-new payees this account started paying recently.
     NEW = "pay_n_prior = 0 AND is_transfer AND cp_identifier IS NOT NULL"  # noqa: N806
+    FIRST = "pay_n_prior = 0 AND cp_identifier IS NOT NULL"  # noqa: N806
     _step(
         con,
-        "f_newpay",
+        "roll",
         f"""
-        CREATE OR REPLACE TABLE f_newpay AS
-        SELECT txn_id,
-               COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w24, 0)
-                   AS acct_new_payees_24h,
-               COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w7, 0)
-                   AS acct_new_payees_7d,
-               COALESCE(sum(CASE WHEN cp_identifier IS NOT NULL
-                                  AND (ts - pay_first_ts <= INTERVAL 7 DAYS OR pay_n_prior = 0)
-                                 THEN amount ELSE 0 END) OVER w7, 0)
-                   AS acct_amt_to_young_payees_7d
-        FROM f_pay
-        WINDOW w24 AS {_w('account_id', '24 HOURS')},
-               w7  AS {_w('account_id', '7 DAYS')}
+        CREATE OR REPLACE TABLE roll AS
+        SELECT * FROM (
+            SELECT r.*,
+                   COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w24, 0)
+                       AS acct_new_payees_24h,
+                   COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w7, 0)
+                       AS acct_new_payees_7d,
+                   COALESCE(sum(CASE WHEN cp_identifier IS NOT NULL
+                                      AND (ts - pay_first_ts <= INTERVAL 7 DAYS
+                                           OR pay_n_prior = 0)
+                                     THEN amount ELSE 0 END) OVER w7, 0)
+                       AS acct_amt_to_young_payees_7d,
+                   count(*) OVER wc_all AS payee_n_prior,
+                   count(*) OVER wc7    AS payee_n_7d,
+                   COALESCE(sum(CASE WHEN {FIRST} THEN 1 ELSE 0 END) OVER wc7, 0)
+                       AS payee_new_payers_7d,
+                   COALESCE(sum(CASE WHEN {FIRST} THEN 1 ELSE 0 END) OVER wc1, 0)
+                       AS payee_new_payers_24h
+            FROM roll1 r
+            WINDOW w24    AS {_w('account_id', '24 HOURS')},
+                   w7     AS {_w('account_id', '7 DAYS')},
+                   wc_all AS {_w('bank_id, cp_identifier', None)},
+                   wc7    AS {_w('bank_id, cp_identifier', '7 DAYS')},
+                   wc1    AS {_w('bank_id, cp_identifier', '24 HOURS')}
+        )
+        WHERE is_transfer  -- history used everything; we only score transfers
         """,
     )
-    # Payee side: how busy is this payee, and how many new payers are arriving?
-    # (mule accounts suddenly receive from many first-time payers)
-    _step(
-        con,
-        "f_payee",
-        f"""
-        CREATE OR REPLACE TABLE f_payee AS
-        SELECT txn_id,
-               count(*) OVER wc_all AS payee_n_prior,
-               count(*) OVER wc7    AS payee_n_7d,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND cp_identifier IS NOT NULL
-                                 THEN 1 ELSE 0 END) OVER wc7, 0) AS payee_new_payers_7d,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND cp_identifier IS NOT NULL
-                                 THEN 1 ELSE 0 END) OVER wc1, 0) AS payee_new_payers_24h
-        FROM f_pay
-        WINDOW wc_all AS {_w('bank_id, cp_identifier', None)},
-               wc7    AS {_w('bank_id, cp_identifier', '7 DAYS')},
-               wc1    AS {_w('bank_id, cp_identifier', '24 HOURS')}
-        """,
-    )
+    drop(con, "roll1")
+
+
+def drop(con, *names):
+    """Delete tables we no longer need, so the work file stays small."""
+    for n in names:
+        con.execute(f"DROP TABLE IF EXISTS {n}")
+    con.execute("CHECKPOINT")
 
 
 def build_candidates(con, available):
@@ -176,10 +174,10 @@ def build_candidates(con, available):
                    AS period,
                {is_fraud} AS is_fraud,
                {report_date} AS report_date
-        FROM hist h {fraud}
-        WHERE h.is_transfer
+        FROM roll h {fraud}
         """,
     )
+    drop(con, "roll")
     # Extra weak labels: complaints matched on account + amount + date.
     if "complaints" in available:
         _step(
@@ -448,6 +446,7 @@ def build_payee_links(con, available):
         FROM cand c {' '.join(joins)}
         """,
     )
+    drop(con, "tagg", "nw", "plink_net", "plink_mask")
     return k
 
 
@@ -481,7 +480,9 @@ def build_payee_registry(con, available, mask_len=None):
                 FROM (SELECT payee_ref, CAST(date AS DATE) AS d,
                              sum(distinct_payers) AS distinct_payers
                       FROM payee_daily
-                      WHERE payee_ref IN (SELECT payee_ref FROM preg)
+                      -- shops never received fraud and fill most of this table
+                      WHERE payee_ref IN (SELECT payee_ref FROM preg
+                                          WHERE COALESCE(payee_type, '') <> 'merchant')
                       GROUP BY 1, 2)
                 """,
             )
@@ -517,8 +518,8 @@ def _exists(con, name):
     return con.execute(q).fetchall()[0][0] > 0
 
 
-def build_feature_table(con):
-    """Step 8: join everything into one row per candidate payment."""
+def build_feature_table(con, source="cand_l", view="features"):
+    """Step 8: a view joining everything into one row per payment of `source`."""
     has = {
         t: _exists(con, t)
         for t in ("bind", "mchg", "sess", "stx", "preg", "pdp", "neg_ref", "neg_mask")
@@ -605,7 +606,7 @@ def build_feature_table(con):
         con,
         "features",
         f"""
-        CREATE OR REPLACE TABLE features AS
+        CREATE OR REPLACE VIEW {view} AS
         SELECT
                -- ids and labels (not features)
                c.txn_id, c.account_id, c.bank_id, c.ts, c.ts_precision, c.period,
@@ -621,13 +622,13 @@ def build_feature_table(con):
                dayofweek(c.ts) AS dow,
 
                -- 1. is this normal for you?
-               fa.acct_n_prior, fa.acct_n_90d, fa.acct_n_7d, fa.acct_n_24h, fa.acct_sum_24h,
-               CASE WHEN c.ts_precision = 'date' THEN NULL ELSE fa.acct_n_1h END AS acct_n_1h,
-               CASE WHEN c.ts_precision = 'date' THEN NULL ELSE fa.acct_sum_1h END AS acct_sum_1h,
-               fa.acct_avg_amt_90d, fa.acct_max_amt_90d,
-               c.amount / NULLIF(fa.acct_avg_amt_90d, 0) AS amt_vs_avg_90d,
-               c.amount / NULLIF(fa.acct_max_amt_90d, 0) AS amt_vs_max_90d,
-               date_diff('minute', fa.acct_prev_ts, c.ts) / 60.0 AS hours_since_prev_debit,
+               c.acct_n_prior, c.acct_n_90d, c.acct_n_7d, c.acct_n_24h, c.acct_sum_24h,
+               CASE WHEN c.ts_precision = 'date' THEN NULL ELSE c.acct_n_1h END AS acct_n_1h,
+               CASE WHEN c.ts_precision = 'date' THEN NULL ELSE c.acct_sum_1h END AS acct_sum_1h,
+               c.acct_avg_amt_90d, c.acct_max_amt_90d,
+               c.amount / NULLIF(c.acct_avg_amt_90d, 0) AS amt_vs_avg_90d,
+               c.amount / NULLIF(c.acct_max_amt_90d, 0) AS amt_vs_max_90d,
+               date_diff('minute', c.acct_prev_ts, c.ts) / 60.0 AS hours_since_prev_debit,
                c.balance_after + c.amount AS balance_before,
                -- only meaningful when there was money in the account before paying
                CASE WHEN c.balance_after + c.amount > 0
@@ -640,18 +641,18 @@ def build_feature_table(con):
                -- (empty payee ID = unknown: these stay NULL instead of lumping
                --  every unknown payee together as one "person")
                CASE WHEN c.cp_identifier IS NULL THEN NULL
-                    WHEN fp.pay_n_prior = 0 THEN 1 ELSE 0 END AS first_time_payee,
-               {KNOWN} fp.pay_n_prior END AS n_prior_to_payee,
-               {KNOWN} date_diff('hour', fp.pay_first_ts, c.ts) / 24.0 END
+                    WHEN c.pay_n_prior = 0 THEN 1 ELSE 0 END AS first_time_payee,
+               {KNOWN} c.pay_n_prior END AS n_prior_to_payee,
+               {KNOWN} date_diff('hour', c.pay_first_ts, c.ts) / 24.0 END
                    AS days_since_first_to_payee,
-               {KNOWN} fp.pay_n_24h END AS n_to_payee_24h,
-               {KNOWN} fp.pay_sum_24h END AS sum_to_payee_24h,
-               {KNOWN} fp.pay_sum_7d END AS sum_to_payee_7d,
-               fn.acct_new_payees_24h, fn.acct_new_payees_7d, fn.acct_amt_to_young_payees_7d,
-               {KNOWN} fy.payee_n_prior END AS payee_n_prior,
-               {KNOWN} fy.payee_n_7d END AS payee_n_7d,
-               {KNOWN} fy.payee_new_payers_7d END AS payee_new_payers_7d,
-               {KNOWN} fy.payee_new_payers_24h END AS payee_new_payers_24h,
+               {KNOWN} c.pay_n_24h END AS n_to_payee_24h,
+               {KNOWN} c.pay_sum_24h END AS sum_to_payee_24h,
+               {KNOWN} c.pay_sum_7d END AS sum_to_payee_7d,
+               c.acct_new_payees_24h, c.acct_new_payees_7d, c.acct_amt_to_young_payees_7d,
+               {KNOWN} c.payee_n_prior END AS payee_n_prior,
+               {KNOWN} c.payee_n_7d END AS payee_n_7d,
+               {KNOWN} c.payee_new_payers_7d END AS payee_new_payers_7d,
+               {KNOWN} c.payee_new_payers_24h END AS payee_new_payers_24h,
                c.payee_ref, c.payee_link_method,
 
                -- account and customer (static facts)
@@ -663,101 +664,120 @@ def build_feature_table(con):
 
                -- 3 + 4. phone, device and session signals
                {extra}
-        FROM cand_l c
-        JOIN f_acct   fa USING (txn_id)
-        JOIN f_pay    fp USING (txn_id)
-        JOIN f_newpay fn USING (txn_id)
-        JOIN f_payee  fy USING (txn_id)
+        FROM {source} c
         LEFT JOIN cmatch cm ON cm.txn_id = c.txn_id
         LEFT JOIN acct a ON a.account_id = c.account_id
         LEFT JOIN cust u ON u.customer_id = a.customer_id
         {join_sql}
         """,
+        log=False,  # a view: counting it would compute everything twice
     )
+    print(f"  {view} view ready over {source}")
 
 
 def write_outputs(con, out_dir, neg_rate, include_eval=True):
-    """Step 9: training rows (all positives + sampled negatives) and eval rows."""
+    """Step 9: pick the rows first, then join features onto just those rows.
+    train: every fraud / complaint match + a share of normal payments (with weights)
+    eval:  every candidate payment in the leaderboard window"""
     keep = int(neg_rate * 1_000_000)
+    _step(
+        con,
+        "cand_train",
+        f"""
+        CREATE OR REPLACE TABLE cand_train AS
+        SELECT * FROM cand_l
+        WHERE period = 'train'
+          AND (is_fraud = 1 OR txn_id IN (SELECT txn_id FROM cmatch)
+               OR (hash(txn_id) % 1000000) < {keep})
+        """,
+    )
+    build_feature_table(con, "cand_train", "features_train_v")
     train_path = f"{out_dir}/features_train.parquet"
     con.execute(
         f"""
         COPY (
             SELECT *,
-                   CASE WHEN is_fraud = 1 OR label_complaint = 1 THEN 1.0
-                        ELSE {1.0 / neg_rate} END AS sample_weight
-            FROM features
-            WHERE period = 'train'
-              AND (is_fraud = 1 OR label_complaint = 1
-                   OR (hash(txn_id) % 1000000) < {keep})
+                   CAST(CASE WHEN is_fraud = 1 OR label_complaint = 1 THEN 1.0
+                             ELSE {1.0 / neg_rate} END AS DOUBLE) AS sample_weight
+            FROM features_train_v
         ) TO '{train_path}' (FORMAT PARQUET)
         """
     )
     print(f"  wrote {train_path}")
+    drop(con, "cand_train")
     if include_eval:
-        eval_path = f"{out_dir}/features_eval.parquet"
         con.execute(
             f"""
-            COPY (SELECT * FROM features WHERE period = 'eval'
-                  AND ts BETWEEN TIMESTAMP '{config.EVAL_START}' AND TIMESTAMP '{config.EVAL_END}')
-            TO '{eval_path}' (FORMAT PARQUET)
+            CREATE OR REPLACE VIEW cand_eval AS SELECT * FROM cand_l
+            WHERE period = 'eval'
+              AND ts BETWEEN TIMESTAMP '{config.EVAL_START}' AND TIMESTAMP '{config.EVAL_END}'
             """
         )
+        build_feature_table(con, "cand_eval", "features_eval_v")
+        eval_path = f"{out_dir}/features_eval.parquet"
+        con.execute(f"COPY (SELECT * FROM features_eval_v) TO '{eval_path}' (FORMAT PARQUET)")
         print(f"  wrote {eval_path}")
     return train_path
 
 
-def diagnostics(con):
-    """Checks that the joins and features behave as expected."""
+def diagnostics(con, out_dir, include_eval=True):
+    """Checks that the joins and features behave as expected (read from the output
+    files; 'all' shares use sample weights so they describe every payment)."""
+    con.execute(
+        f"CREATE OR REPLACE VIEW dtr AS SELECT * FROM read_parquet('{out_dir}/features_train.parquet')"
+    )
+    W = "sample_weight"  # noqa: N806
+
+    def share(expr):
+        return (f"round(sum(({expr}) * {W}) / sum({W}), 4), "
+                f"round(avg(CASE WHEN is_fraud = 1 THEN ({expr}) END), 4)")
+
+    known = lambda col: f"CASE WHEN {col} IS NOT NULL THEN 1 ELSE 0 END"  # noqa: E731
     checks = {
-        "candidates (train / eval)": "SELECT period, count(*) FROM cand GROUP BY 1 ORDER BY 1",
-        "reported frauds among candidates": "SELECT count(*) FROM cand WHERE is_fraud = 1",
-        "complaint-matched payments (train)": "SELECT count(*) FROM cmatch",
-        "...of which not already reported fraud": (
-            "SELECT count(*) FROM cmatch m JOIN cand c USING (txn_id) WHERE c.is_fraud = 0"
+        "train payments (~all, weighted) / rows written": (
+            f"SELECT round(sum({W})), count(*) FROM dtr"
+        ),
+        "reported frauds in train": "SELECT sum(is_fraud) FROM dtr",
+        "complaint-matched (all / not already fraud)": (
+            "SELECT sum(label_complaint), sum(CASE WHEN is_fraud = 0 THEN label_complaint END) "
+            "FROM dtr"
         ),
         "share first-time payee (all / fraud)": (
-            "SELECT round(avg(first_time_payee), 4), "
-            "round(avg(CASE WHEN is_fraud = 1 THEN first_time_payee END), 4) FROM features"
+            f"SELECT {share('COALESCE(first_time_payee, 0)')} FROM dtr"
         ),
-        "distinct payees per account (median)": (
-            "SELECT median(n) FROM (SELECT account_id, count(DISTINCT cp_identifier) n "
-            "FROM cand GROUP BY 1)"
+        "payments with an app session (all / fraud)": f"SELECT {share('has_session')} FROM dtr",
+        "payee linked: share (all / fraud)": f"SELECT {share(known('payee_ref'))} FROM dtr",
+        "payee linked by channel x method (rows, frauds)": (
+            "SELECT channel_std, payee_link_method, count(*) n, sum(is_fraud) frauds "
+            "FROM dtr WHERE cp_type = 'individual' GROUP BY 1, 2 ORDER BY 1, 2"
         ),
-        "payments with an app session (all / fraud)": (
-            "SELECT round(avg(has_session), 4), "
-            "round(avg(CASE WHEN is_fraud = 1 THEN has_session END), 4) FROM features"
+        "unknown payee (empty ID) by bank, weighted": (
+            f"SELECT bank_id, round(sum({W})) FROM dtr WHERE first_time_payee IS NULL "
+            "GROUP BY 1 ORDER BY 1"
         ),
     }
-    checks["payee linked: share (all / fraud)"] = (
-        "SELECT round(avg(CASE WHEN payee_ref IS NOT NULL THEN 1 ELSE 0 END), 4), "
-        "round(avg(CASE WHEN is_fraud = 1 THEN CASE WHEN payee_ref IS NOT NULL THEN 1 "
-        "ELSE 0 END END), 4) FROM features"
-    )
-    checks["payee linked by channel x method"] = (
-        "SELECT channel_std, payee_link_method, count(*) n, sum(is_fraud) frauds "
-        "FROM features WHERE cp_type = 'individual' GROUP BY 1, 2 ORDER BY 1, 2"
-    )
-    checks["unknown payee (empty ID) by bank"] = (
-        "SELECT bank_id, count(*) FROM cand WHERE cp_identifier IS NULL GROUP BY 1 ORDER BY 1"
-    )
-    if _exists(con, "preg"):
+    cols = {r[0] for r in con.execute("DESCRIBE dtr").fetchall()}
+    if "payee_vpa_age_days" in cols:
         checks["UPI ID age known (all / fraud)"] = (
-            "SELECT round(avg(CASE WHEN payee_vpa_age_days IS NOT NULL THEN 1 ELSE 0 END), 4), "
-            "round(avg(CASE WHEN is_fraud = 1 THEN CASE WHEN payee_vpa_age_days IS NOT NULL "
-            "THEN 1 ELSE 0 END END), 4) FROM features"
+            f"SELECT {share(known('payee_vpa_age_days'))} FROM dtr"
         )
-    if "payee_on_negative_list" in {r[0] for r in con.execute("DESCRIBE features").fetchall()}:
-        checks["payments to negative-list payees (all / fraud)"] = (
-            "SELECT sum(payee_on_negative_list), "
-            "sum(CASE WHEN is_fraud = 1 THEN payee_on_negative_list END) FROM features"
+    if "payee_on_negative_list" in cols:
+        checks["payments to negative-list payees (weighted all / fraud)"] = (
+            f"SELECT round(sum(payee_on_negative_list * {W})), "
+            "sum(CASE WHEN is_fraud = 1 THEN payee_on_negative_list END) FROM dtr"
         )
-    checks["duplicate txn_id in features"] = (
-        "SELECT count(*) - count(DISTINCT txn_id) FROM features"
-    )
+    checks["duplicate txn_id in train file"] = "SELECT count(*) - count(DISTINCT txn_id) FROM dtr"
+    if include_eval:
+        con.execute(
+            f"CREATE OR REPLACE VIEW dev AS "
+            f"SELECT * FROM read_parquet('{out_dir}/features_eval.parquet')"
+        )
+        checks["eval payments / duplicate txn_id"] = (
+            "SELECT count(*), count(*) - count(DISTINCT txn_id) FROM dev"
+        )
     for label, sql in checks.items():
         try:
             rows = con.execute(sql).fetchall()
-            print(f"  {label:<48} {rows if len(rows) > 1 else rows[0]}")
+            print(f"  {label:<52} {rows if len(rows) > 1 else rows[0]}")
         except Exception as e:  # noqa: BLE001
-            print(f"  {label:<48} failed: {e}")
+            print(f"  {label:<52} failed: {e}")

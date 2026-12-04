@@ -67,6 +67,7 @@ The data is large (D5 alone has 67M transactions), so run on Kaggle where it alr
 ```bash
 !python scripts/02_build_features.py --account-sample 0.1 --out outputs_test
 !python scripts/02_build_features.py --out outputs --memory-limit 24GB
+# temporary work files go to /tmp (more space than /kaggle/working)
 ```
 
 The data folder is found automatically. If not, add `--data /kaggle/input/...`.
