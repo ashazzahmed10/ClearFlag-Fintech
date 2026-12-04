@@ -28,7 +28,8 @@ Every feature uses only information from **before** the payment, so the same log
 ```
 ├── scripts/
 │   ├── 01_explore_d5.py        Step 1: explore the dataset (counts, labels, banks, signals)
-│   └── 02_build_features.py    Step 2: build the feature table + lift report
+│   ├── 02_build_features.py    Step 2: build the feature table + lift report
+│   └── 03_inspect_ids.py       Step 2b: check how payee IDs link to the D3 payee tables
 ├── src/clearflag/
 │   ├── config.py               dates, channels, table paths: change settings here
 │   ├── db.py                   finding the data, DuckDB helpers
@@ -87,7 +88,9 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 ## Roadmap
 
 - [x] Explore D5 (`01_explore_d5.py`)
-- [x] Feature table + lift report (`02_build_features.py`)
+- [x] Feature table + lift report (`02_build_features.py`), tested on 10% of D5
+- [ ] Fix the payee link to the D3 payee registry and negative list (`03_inspect_ids.py`)
+- [ ] Full D5 feature run
 - [ ] Rules baseline (5–6 if-then rules) as the bar the model must beat
 - [ ] LightGBM model, time-based validation (fit to Mar 2025, validate Apr–Jun 2025)
 - [ ] SHAP top-3 reasons → English and Kannada sentences

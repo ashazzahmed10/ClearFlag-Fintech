@@ -7,6 +7,8 @@ Account 'ACC_KNOWN' has a hand-made history with known answers:
     2025-01-10 10:00:00  K2  300 to PAYEE_B   (same second as K1, first time)
     2025-01-10 10:30:00  K3  200 to PAYEE_A   (2nd to A; 2 debits in last hour)
     2025-01-12 09:00:00  K4  9000 to PAYEE_NEW (first time; fraud; on a call)
+    2025-02-01 12:00:00  K6  100 to PAYEE_A    (account already overdrawn: balance -500)
+    2025-11-05 12:00:00  K5  100 to PAYEE_A    (eval period)
 """
 
 import os
@@ -77,7 +79,9 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
           ('K4','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-01-12 09:00:00','second',9000.0,'D','UPI',
            'SUCCESS','PAYEE_NEW','individual',NULL,500.0,false),
           ('K5','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-11-05 12:00:00','second',100.0,'D','UPI',
-           'SUCCESS','PAYEE_A','individual',NULL,400.0,false)
+           'SUCCESS','PAYEE_A','individual',NULL,400.0,false),
+          ('K6','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-02-01 12:00:00','second',100.0,'D','UPI',
+           'SUCCESS','PAYEE_A','individual',NULL,-500.0,false)
         ) t(txn_id,bank_id,account_id,txn_ts,ts_precision,amount,dc,channel_std,status_std,
             cp_identifier,cp_type,mcc,balance_after,is_system_entry))
         TO '{p("transactions/harmonised/BNK_SAH/part-known.parquet")}' (FORMAT PARQUET)
@@ -188,6 +192,14 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
                  CAST(txn_ts AS DATE) AS date, count(DISTINCT account_id) AS distinct_payers
           FROM txn WHERE dc = 'D' GROUP BY 1, 2
         ) TO '{p("payees/payee_daily_payers-0.parquet")}' (FORMAT PARQUET)
+    """)
+    os.makedirs(p("network/BNK_SAH"), exist_ok=True)
+    con.execute(f"""
+        COPY (
+          SELECT account_id, 'PR_' || cp_identifier || '_' || bank_id AS payee_ref,
+                 strftime(txn_ts, '%Y-%m') AS month, count(*) AS n_txn, sum(amount) AS amount
+          FROM txn WHERE dc = 'D' AND bank_id = 'BNK_SAH' GROUP BY 1, 2, 3
+        ) TO '{p("network/BNK_SAH/part-0.parquet")}' (FORMAT PARQUET)
     """)
     con.execute(f"""
         COPY (SELECT 'ACC_X' account_id, 'PAYEE_NEW' vpa, TIMESTAMP '2025-01-11' listed_ts,

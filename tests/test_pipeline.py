@@ -116,7 +116,31 @@ def test_fraud_payment_features(built):
 
 def test_eval_row(built):
     k5 = known(built, "K5", "eval")
-    assert k5["first_time_payee"] == 0 and k5["n_prior_to_payee"] == 2
+    assert k5["first_time_payee"] == 0 and k5["n_prior_to_payee"] == 3
+
+
+def test_overdrawn_account_has_no_balance_share(built):
+    k6 = known(built, "K6")
+    assert k6["share_of_balance"] is None and k6["drains_balance"] is None
+
+
+def test_lift_report_has_no_failures(built):
+    log = (built / "build_features_log.txt").read_text()
+    assert "failed" not in log, log[log.find("failed") - 300:][:800]
+    assert "NUMERIC FEATURES" in log
+
+
+def test_inspect_ids_runs(mock_root, tmp_path):
+    out = tmp_path / "inspect.txt"
+    res = subprocess.run(
+        [sys.executable, str(REPO / "scripts/03_inspect_ids.py"), "--data", mock_root,
+         "--out", str(out)],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr[-3000:]
+    text = out.read_text()
+    assert "failed" not in text, text[text.find("failed") - 500:][:1000]
+    assert "NEGATIVE REGISTRY" in text
 
 
 def test_negative_sampling_weights(mock_root, tmp_path):

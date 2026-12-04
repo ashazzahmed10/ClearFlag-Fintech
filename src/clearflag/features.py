@@ -460,8 +460,10 @@ def build_feature_table(con):
                c.amount / NULLIF(fa.acct_max_amt_90d, 0) AS amt_vs_max_90d,
                date_diff('minute', fa.acct_prev_ts, c.ts) / 60.0 AS hours_since_prev_debit,
                c.balance_after + c.amount AS balance_before,
-               c.amount / NULLIF(c.balance_after + c.amount, 0) AS share_of_balance,
-               CASE WHEN c.balance_after IS NULL THEN NULL
+               -- only meaningful when there was money in the account before paying
+               CASE WHEN c.balance_after + c.amount > 0
+                    THEN c.amount / (c.balance_after + c.amount) END AS share_of_balance,
+               CASE WHEN c.balance_after IS NULL OR c.balance_after + c.amount <= 0 THEN NULL
                     WHEN c.balance_after < 0.1 * (c.balance_after + c.amount) THEN 1 ELSE 0 END
                    AS drains_balance,
 
