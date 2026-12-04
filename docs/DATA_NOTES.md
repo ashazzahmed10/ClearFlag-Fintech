@@ -147,6 +147,33 @@ The first full D5 run with payee linking stopped at the last step: `OutOfMemoryE
 - The final table is a view. Training rows (frauds + 5% sample) are picked **before** the joins.
 - The work file goes to `/tmp` on Kaggle, and the script prints free space at the start.
 
+## Model results (D5, test months Apr–Jun 2025)
+
+| | AP | Frauds caught in riskiest 0.1% | in riskiest 1% |
+|---|---|---|---|
+| Random guess | 0.0003 | 0.1% | 1% |
+| Rules baseline | 0.26 | 37.5% | 58.8% |
+| **Model (all clues)** | **0.56** | **76.1%** | **93.8%** |
+| Model without app-session clues | 0.43 | 65.3% | 91.7% |
+
+By bank, banks **without** app data scored AP 0.24 (Deccan Co-op) and 0.25 (Swift Payments). Banks **with** app data scored 0.60–0.62.
+
+Removing the leaky `sess_events_count` raised AP from 0.546 to 0.562, and the model now needs 291 rounds instead of 1,824.
+
+**Reasons on reported frauds** (`05_explain.py`, training months, 6,154 frauds):
+
+| Reason | Share of frauds |
+|---|---|
+| New payee (never paid, or first paid in the last 90 days) | 93% |
+| Receiver barely paid by anyone at the bank | 91% |
+| New payee added just before paying | 37% |
+| Amount far above usual | 13% |
+| Repeat payments to the same person within 24h | 8% |
+| Receiver's UPI ID created recently | 8% |
+| Screen sharing | 7% |
+
+Only 64 frauds (1%) got no reason we could show.
+
 ## Leakage rules we follow
 
 - Features use only rows with a timestamp strictly before the payment. Same-second payments do not see each other, and for Meridian (date only) the same day is excluded.
