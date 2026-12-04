@@ -30,12 +30,14 @@ Every feature uses only information from **before** the payment, so the same log
 │   ├── 01_explore_d5.py        Step 1: explore the dataset (counts, labels, banks, signals)
 │   ├── 02_build_features.py    Step 2: build the feature table + lift report
 │   ├── 03_inspect_ids.py       Step 2b: check how payee IDs link to the D3 payee tables
-│   └── 04_train_model.py       Steps 4-5: rules baseline, model, leaderboard file
+│   ├── 04_train_model.py       Steps 4-5: rules baseline, model, leaderboard file
+│   └── 05_explain.py           Step 6: risk 0-100, allow/verify/hold, top-3 reasons (EN + KN)
 ├── src/clearflag/
 │   ├── config.py               dates, channels, table paths: change settings here
 │   ├── db.py                   finding the data, DuckDB helpers
 │   ├── features.py             all feature SQL (past-only windows, joins)
 │   ├── model.py                rules baseline, LightGBM training, scoring helpers
+│   ├── explain.py              risk bands and reason sentences (English + Kannada)
 │   └── report.py               lift report (which features separate fraud)
 ├── tests/
 │   ├── mock_data.py            small fake dataset with the same columns as D5
@@ -79,6 +81,12 @@ The data is large (D5 alone has 67M transactions), so run on Kaggle where it alr
 !python scripts/04_train_model.py --features outputs --out outputs
 ```
 
+6. Risk scores, actions and reasons (~5 minutes):
+
+```bash
+!python scripts/05_explain.py --features outputs --model outputs --out outputs
+```
+
 The data folder is found automatically. If not, add `--data /kaggle/input/...`.
 Outputs (`features_train.parquet`, `features_eval.parquet`, logs) go to the `--out` folder. Download the `*_log.txt` files to share results.
 
@@ -101,9 +109,9 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 - [x] Feature table + lift report (`02_build_features.py`), tested on 10% of D5
 - [x] Payee ID check (`03_inspect_ids.py`) and payee linking fix
 - [x] Full D5 feature run (21M training payments, 6,154 frauds, 8.9M leaderboard payments)
-- [ ] Rules baseline as the bar the model must beat (`04_train_model.py`)
-- [ ] LightGBM model, time-based validation (fit to Mar 2025, validate Apr–Jun 2025) (`04_train_model.py`)
-- [ ] SHAP top-3 reasons → English and Kannada sentences
+- [x] Rules baseline: AP 0.26 on Apr–Jun 2025 (`04_train_model.py`)
+- [x] LightGBM model: AP 0.56; riskiest 0.1% of payments hold 76% of frauds, top 1% hold 94% (`04_train_model.py`)
+- [x] Risk 0–100, allow/verify/hold and top-3 reasons in English and Kannada (`05_explain.py`). Kannada needs a native speaker's check
 - [ ] Leaderboard submission (`txn_id,score`)
 - [ ] S5 call and message features (call from a risky number just before paying)
 - [ ] API, customer app and bank dashboard (Musavir)
