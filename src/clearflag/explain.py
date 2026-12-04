@@ -52,14 +52,16 @@ def rupees(x):
     return ("-" if n < 0 else "") + "₹" + s
 
 
-def _days(x):
+def _ago(x):
+    """'today', '1 day ago', '12 days ago'."""
     d = int(round(x))
-    return "today" if d <= 0 else ("1 day" if d == 1 else f"{d} days")
+    return "today" if d <= 0 else ("1 day ago" if d == 1 else f"{d} days ago")
 
 
-def _days_kn(x):
+def _ago_kn(x):
+    """'ಇಂದು', '1 ದಿನದ ಹಿಂದೆ', '12 ದಿನಗಳ ಹಿಂದೆ'."""
     d = int(round(x))
-    return "ಇಂದು" if d <= 0 else f"{d} ದಿನಗಳ"
+    return "ಇಂದು" if d <= 0 else ("1 ದಿನದ ಹಿಂದೆ" if d == 1 else f"{d} ದಿನಗಳ ಹಿಂದೆ")
 
 
 # ------------------------------------------------------------------ reasons
@@ -83,10 +85,10 @@ REASONS = {
         lambda r: _num(r, "sess_new_device") == 1 or _num(r, "days_since_device_bind", 999) <= 30,
         lambda r: ("This is the first payment from this phone"
                    if _num(r, "sess_new_device") == 1
-                   else f"Your app was moved to a new phone {_days(_num(r, 'days_since_device_bind'))} ago"),
+                   else f"Your app was moved to a new phone {_ago(_num(r, 'days_since_device_bind'))}"),
         lambda r: ("ಈ ಫೋನ್‌ನಿಂದ ಇದು ಮೊದಲ ಪಾವತಿ"
                    if _num(r, "sess_new_device") == 1
-                   else f"ನಿಮ್ಮ ಆ್ಯಪ್ ಅನ್ನು {_days_kn(_num(r, 'days_since_device_bind'))} ಹಿಂದೆ ಹೊಸ ಫೋನ್‌ಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ"),
+                   else f"ನಿಮ್ಮ ಆ್ಯಪ್ ಅನ್ನು {_ago_kn(_num(r, 'days_since_device_bind'))} ಹೊಸ ಫೋನ್‌ಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ"),
     ),
     "OTP_LOGIN": (
         ["sess_otp_login", "sess_auth_method"],
@@ -106,10 +108,12 @@ REASONS = {
         lambda r: _num(r, "first_time_payee") == 1 or _num(r, "days_since_first_to_payee", 999) <= 90,
         lambda r: ("You have never paid this person before"
                    if _num(r, "first_time_payee") == 1
-                   else f"You started paying this person only {_days(_num(r, 'days_since_first_to_payee'))} ago"),
+                   else ("You started paying this person only today" if _num(r, 'days_since_first_to_payee') < 0.5
+                         else f"You started paying this person only {_ago(_num(r, 'days_since_first_to_payee'))}")),
         lambda r: ("ನೀವು ಈ ವ್ಯಕ್ತಿಗೆ ಹಿಂದೆಂದೂ ಹಣ ಕಳುಹಿಸಿಲ್ಲ"
                    if _num(r, "first_time_payee") == 1
-                   else f"ನೀವು ಈ ವ್ಯಕ್ತಿಗೆ ಕೇವಲ {_days_kn(_num(r, 'days_since_first_to_payee'))} ಹಿಂದೆ ಹಣ ಕಳುಹಿಸಲು ಆರಂಭಿಸಿದ್ದೀರಿ"),
+                   else ("ನೀವು ಈ ವ್ಯಕ್ತಿಗೆ ಇಂದೇ ಹಣ ಕಳುಹಿಸಲು ಆರಂಭಿಸಿದ್ದೀರಿ" if _num(r, 'days_since_first_to_payee') < 0.5
+                         else f"ನೀವು ಈ ವ್ಯಕ್ತಿಗೆ ಕೇವಲ {_ago_kn(_num(r, 'days_since_first_to_payee'))} ಹಣ ಕಳುಹಿಸಲು ಆರಂಭಿಸಿದ್ದೀರಿ")),
     ),
     "FRESH_RECEIVER": (
         ["payee_n_prior", "payee_n_7d", "payee_new_payers_7d", "payee_new_payers_24h",
@@ -122,8 +126,8 @@ REASONS = {
     "YOUNG_UPI_ID": (
         ["payee_vpa_age_days"],
         lambda r: _num(r, "payee_vpa_age_days", 99999) <= 180,
-        lambda r: f"The receiver's UPI ID was created only {_days(_num(r, 'payee_vpa_age_days'))} ago",
-        lambda r: f"ಸ್ವೀಕರಿಸುವವರ UPI ID ಕೇವಲ {_days_kn(_num(r, 'payee_vpa_age_days'))} ಹಿಂದೆ ರಚಿಸಲಾಗಿದೆ",
+        lambda r: f"The receiver's UPI ID was created only {_ago(_num(r, 'payee_vpa_age_days'))}",
+        lambda r: f"ಸ್ವೀಕರಿಸುವವರ UPI ID ಕೇವಲ {_ago_kn(_num(r, 'payee_vpa_age_days'))} ರಚಿಸಲಾಗಿದೆ",
     ),
     "REPORTED_RECEIVER": (
         ["payee_on_negative_list"],
@@ -170,8 +174,8 @@ REASONS = {
     "SIM_CHANGE": (
         ["days_since_mobile_change", "n_mobile_changes_prior"],
         lambda r: _num(r, "days_since_mobile_change", 999) <= 30,
-        lambda r: f"Your registered mobile number changed {_days(_num(r, 'days_since_mobile_change'))} ago",
-        lambda r: f"ನಿಮ್ಮ ನೋಂದಾಯಿತ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ {_days_kn(_num(r, 'days_since_mobile_change'))} ಹಿಂದೆ ಬದಲಾಗಿದೆ",
+        lambda r: f"Your registered mobile number changed {_ago(_num(r, 'days_since_mobile_change'))}",
+        lambda r: f"ನಿಮ್ಮ ನೋಂದಾಯಿತ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ {_ago_kn(_num(r, 'days_since_mobile_change'))} ಬದಲಾಗಿದೆ",
     ),
     "FAST_TRANSFER": (
         ["channel_std"],
@@ -183,6 +187,10 @@ REASONS = {
 
 FEATURE_TO_REASON = {f: code for code, (feats, *_rest) in REASONS.items() for f in feats}
 
+# Signs that someone is controlling or coaching the customer right now. When true and
+# pushing risk up, they are always shown first: they are what the customer can act on.
+PRIORITY = ("SCREEN_SHARE", "ON_CALL", "REPORTED_RECEIVER", "NEW_DEVICE", "OTP_LOGIN")
+
 
 def reasons_for(row, contrib, feature_names, k=3):
     """Top-k reasons for one payment.
@@ -193,9 +201,10 @@ def reasons_for(row, contrib, feature_names, k=3):
         if code is not None:
             totals[code] = totals.get(code, 0.0) + float(c)
     out = []
-    for code, total in sorted(totals.items(), key=lambda t: -t[1]):
+    ranked = sorted(totals.items(), key=lambda t: (t[0] not in PRIORITY, -t[1]))
+    for code, total in ranked:
         if total <= 0:
-            break
+            continue
         _, is_true, en, kn = REASONS[code]
         try:
             if not is_true(row):

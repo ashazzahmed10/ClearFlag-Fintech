@@ -39,7 +39,7 @@ def test_reasons_follow_contributions_and_facts():
     codes = [r["code"] for r in out]
     # screen share has the biggest push but is not true for this payment -> skipped
     # customer age is a profile clue -> never shown to the customer
-    # night is false -> skipped
+    # night is false -> skipped; on a call is a priority reason -> shown first
     assert codes == ["ON_CALL", "FRESH_RECEIVER", "BIG_AMOUNT"]
     assert out[2]["text_en"] == "₹40,000 is 12x more than you usually send"
     assert all(r["text_kn"] for r in out)
@@ -75,3 +75,21 @@ def test_explain_script_runs(tmp_path):
         assert res.returncode == 0, script + res.stdout[-2000:] + res.stderr[-2000:]
     for name in ["calibration.json", "explained_payments.parquet", "explain_log.txt"]:
         assert (out / name).exists(), name
+
+
+def test_priority_reason_comes_first_even_with_smaller_push():
+    names = ["payee_n_prior", "sess_active_call"]
+    out = explain.reasons_for({"payee_n_prior": 1, "sess_active_call": 1}, [3.0, 0.2], names)
+    assert [r["code"] for r in out] == ["ON_CALL", "FRESH_RECEIVER"]
+
+
+def test_day_wording():
+    names = ["days_since_first_to_payee", "first_time_payee"]
+    out = explain.reasons_for({"days_since_first_to_payee": 0.1, "first_time_payee": 0},
+                              [1.0, 0.0], names)
+    assert out[0]["text_en"] == "You started paying this person only today"
+    assert "ಇಂದೇ" in out[0]["text_kn"]
+    out = explain.reasons_for({"days_since_first_to_payee": 12, "first_time_payee": 0},
+                              [1.0, 0.0], names)
+    assert out[0]["text_en"] == "You started paying this person only 12 days ago"
+    assert "ago ago" not in out[0]["text_en"]
