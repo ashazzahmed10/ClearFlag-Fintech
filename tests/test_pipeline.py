@@ -177,3 +177,22 @@ def test_negative_sampling_weights(mock_root, tmp_path):
              "sum(CASE WHEN is_fraud = 1 AND sample_weight <> 1 THEN 1 ELSE 0 END) bad FROM f")[0]
     assert r["lo"] == 1.0 and r["hi"] == pytest.approx(5.0) and r["bad"] == 0
     assert not (out / "features_eval.parquet").exists()
+
+
+def test_train_model_runs(built, tmp_path):
+    out = tmp_path / "model_out"
+    res = subprocess.run(
+        [sys.executable, str(REPO / "scripts/04_train_model.py"), "--features", str(built),
+         "--out", str(out), "--max-rounds", "50"],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
+    for name in ["model.txt", "model_meta.json", "submission_fraud_transactions.csv",
+                 "train_model_log.txt"]:
+        assert (out / name).exists(), name
+    sub = (out / "submission_fraud_transactions.csv").read_text().splitlines()
+    assert sub[0] == "txn_id,score"
+    n_eval = rows(built / "features_eval.parquet", "SELECT count(*) n FROM f")[0]["n"]
+    assert len(sub) - 1 == n_eval
+    log = (out / "train_model_log.txt").read_text()
+    assert "rules baseline AP" in log and "model, no app clues" in log
