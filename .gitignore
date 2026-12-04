@@ -1,0 +1,28 @@
+# Data and generated outputs (never commit the Kaggle data)
+data/
+outputs/
+*.parquet
+*.duckdb
+*.duckdb.wal
+duckdb_tmp/
+explore_output.txt
+submissions/
+
+# Secrets
+kaggle.json
+.env
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Notebooks and editors
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
