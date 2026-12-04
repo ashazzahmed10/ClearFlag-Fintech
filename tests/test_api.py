@@ -38,7 +38,7 @@ def test_health(client):
 
 
 def test_score_returns_risk_action_reasons(client):
-    d = client.post("/api/score", json={"amount": 5000}).json()
+    d = client.post("/api/score", json={"amount": 5000, "lang": "en"}).json()
     assert 0 <= d["risk"] <= 100 and d["action"] in ("allow", "verify", "hold")
     assert d["full_clues"] is True
     for r in d["reasons"]:
@@ -51,6 +51,13 @@ def test_scam_switches_show_coaching_reasons_in_kannada(client):
     assert d["lang"] == "kn"
     for r in d["reasons"]:
         assert r["text"] == r["text_kn"]
+
+
+def test_language_follows_customer_preference_by_default(client):
+    d = client.get("/api/health").json()
+    base = client.get(f"/api/payments/{d['default_base_txn_id']}").json()
+    s = client.post("/api/score", json={}).json()
+    assert s["lang"] == base["lang"]
 
 
 def test_stored_payment_roundtrip(client):
