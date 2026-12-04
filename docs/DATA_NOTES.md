@@ -136,6 +136,17 @@ All 1,784 complaints have a stated RRN, amount and date. Harmonised transactions
 
 New payee features once linked: `payee_vpa_age_days` (UPI ID age), `payee_bank_age_days` (first time anyone at the bank paid them), daily distinct payers (from the full data, not the 15% sample), and the negative list (by payee id or hidden ID).
 
+## Full-size run: disk space
+
+The first full D5 run with payee linking stopped at the last step: `OutOfMemoryException ... max_temp_directory_size` (8.4 GB). It was **disk**, not RAM. The work file kept 4 separate 36M-row feature tables plus link tables, and the final 30M-row join had to spill to a disk that was already nearly full (`/kaggle/working` is capped at about 20 GB).
+
+**Fixes:**
+- The rolling features are computed in two passes into one table (`roll1` → `roll`), so there is no 4-way join.
+- Tables are dropped as soon as they are used.
+- Daily-payer history is kept only for person payees, since shops received no fraud.
+- The final table is a view. Training rows (frauds + 5% sample) are picked **before** the joins.
+- The work file goes to `/tmp` on Kaggle, and the script prints free space at the start.
+
 ## Leakage rules we follow
 
 - Features use only rows with a timestamp strictly before the payment. Same-second payments do not see each other, and for Meridian (date only) the same day is excluded.
