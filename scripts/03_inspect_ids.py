@@ -125,16 +125,16 @@ def main():
         print("\n" + "=" * 78 + "\n4. NETWORK (account -> payee_ref per month)\n" + "=" * 78)
         run(con, "Columns and examples", "SELECT * FROM network LIMIT 8")
         run(con, "Does network count per account-month equal distinct cp_identifier?", """
-            WITH tx AS (SELECT account_id, strftime(ts, '%Y-%m') m,
+            WITH tx AS (SELECT account_id,
+                               date_diff('month', DATE '2024-04-01', CAST(ts AS DATE)) + 1 AS m,
                                count(DISTINCT cp_identifier) n_cp, count(*) n_txn
                         FROM t GROUP BY 1, 2),
-                 nw AS (SELECT account_id, CAST(month AS VARCHAR) m_raw,
+                 nw AS (SELECT account_id, TRY_CAST(month AS INT) m,
                                count(DISTINCT payee_ref) n_ref, sum(n_txn) n_txn_nw
                         FROM network WHERE account_id IN (SELECT DISTINCT account_id FROM t)
                         GROUP BY 1, 2)
-            SELECT tx.account_id, tx.m, nw.m_raw, tx.n_cp, nw.n_ref, tx.n_txn, nw.n_txn_nw
-            FROM tx JOIN nw ON nw.account_id = tx.account_id
-             AND left(nw.m_raw, 7) = tx.m
+            SELECT tx.account_id, tx.m, tx.n_cp, nw.n_ref, tx.n_txn, nw.n_txn_nw
+            FROM tx JOIN nw ON nw.account_id = tx.account_id AND nw.m = tx.m
             ORDER BY tx.account_id, tx.m LIMIT 25
         """)
 

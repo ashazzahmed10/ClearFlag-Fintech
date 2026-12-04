@@ -79,7 +79,8 @@ def main():
     features.build_candidates(con, available)
     features.build_static(con, available)
     features.build_device_tables(con, available)
-    features.build_payee_registry(con, available)
+    mask_len = features.build_payee_links(con, available)
+    features.build_payee_registry(con, available, mask_len)
     features.build_feature_table(con)
 
     print("\nDiagnostics:")

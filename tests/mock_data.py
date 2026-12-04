@@ -3,12 +3,16 @@ A tiny fake dataset with the same folders and columns as the FIH26 D5 sample.
 Used by the tests and CI so the pipeline can run without the real data.
 
 Account 'ACC_KNOWN' has a hand-made history with known answers:
-    2025-01-10 10:00:00  K1  500 to PAYEE_A   (first time)
-    2025-01-10 10:00:00  K2  300 to PAYEE_B   (same second as K1, first time)
-    2025-01-10 10:30:00  K3  200 to PAYEE_A   (2nd to A; 2 debits in last hour)
-    2025-01-12 09:00:00  K4  9000 to PAYEE_NEW (first time; fraud; on a call)
-    2025-02-01 12:00:00  K6  100 to PAYEE_A    (account already overdrawn: balance -500)
-    2025-11-05 12:00:00  K5  100 to PAYEE_A    (eval period)
+    payees: A = **aaaaa@pst, B = **bbbbb@pst, NEW = **ewguy@pst (full ID personewguy@pst,
+    UPI ID created 2025-01-10, on the negative list from 2025-01-11)
+    2025-01-10 10:00:00  K1  500 to A          (first time)
+    2025-01-10 10:00:00  K2  300 to B          (same second as K1, first time)
+    2025-01-10 10:30:00  K3  200 to A          (2nd to A; 2 debits in last hour)
+    2025-01-12 09:00:00  K4  9000 to NEW       (first time; fraud; on a call)
+    2025-02-01 12:00:00  K6  100 to A          (account already overdrawn: balance -500)
+    2025-02-02 12:00:00  K7  700 IMPS, no payee ID (unknown payee)
+    2025-02-03 12:00:00  K8  800 IMPS, no payee ID (still unknown, not a "repeat")
+    2025-11-05 12:00:00  K5  100 to A          (eval period)
 """
 
 import os
@@ -45,25 +49,39 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
             "date_trunc('day', base_ts)" if prec == "date"
             else "date_trunc('minute', base_ts)" if prec == "minute" else "base_ts"
         )
+        # payee IDs look like the real data: shops by name, UPI IDs hidden as
+        # '**' + last 5 letters + '@handle', bank transfers as IFSC/XXXX1234,
+        # and Meridian bank transfers with no payee at all
         con.execute(f"""
             COPY (
-              SELECT 'T{bi}_' || i AS txn_id, '{bank}' AS bank_id,
-                     'ACC_{bi}_' || (i % {n_accounts // 3}) AS account_id,
-                     {ts_expr} AS txn_ts, '{prec}' AS ts_precision,
-                     round(50 + random() * 3000, 2) AS amount,
-                     CASE WHEN i % 3 = 0 THEN 'C' ELSE 'D' END AS dc,
-                     CASE WHEN i % 10 < 6 THEN 'UPI' WHEN i % 10 = 6 THEN 'IMPS'
-                          WHEN i % 10 = 7 THEN 'ATM' WHEN i % 10 = 8 THEN 'POS'
-                          ELSE 'CHARGES' END AS channel_std,
-                     CASE WHEN i % 50 = 0 THEN 'FAILED' ELSE 'SUCCESS' END AS status_std,
-                     'cp' || (i % 37 + (i % {n_accounts // 3}) * 3) AS cp_identifier,
-                     CASE WHEN i % 4 = 0 THEN 'merchant' ELSE 'individual' END AS cp_type,
-                     NULL::VARCHAR AS mcc,
-                     CASE WHEN '{prec}' = 'date' THEN NULL ELSE round(random() * 50000, 2) END
-                         AS balance_after,
-                     (i % 10 = 9) AS is_system_entry
-              FROM (SELECT i, TIMESTAMP '2024-04-01' + to_seconds(i * 1500 + {bi} * 7) AS base_ts
-                    FROM range({n_txn}) r(i))
+              SELECT txn_id, bank_id, account_id, txn_ts, ts_precision, amount, dc,
+                     channel_std, status_std,
+                     CASE WHEN is_shop THEN 'SHOP ' || (key % 37)
+                          WHEN channel_std = 'UPI' THEN '**' || lpad(CAST(key AS VARCHAR), 5, '0')
+                                                        || '@okb'
+                          WHEN '{bank}' = 'BNK_MER' THEN ''
+                          ELSE 'IFSC0' || key || '/XXXX' || lpad(CAST(key % 9999 AS VARCHAR), 4, '0')
+                     END AS cp_identifier,
+                     CASE WHEN is_shop THEN 'merchant' ELSE 'individual' END AS cp_type,
+                     mcc, balance_after, is_system_entry
+              FROM (
+                SELECT 'T{bi}_' || i AS txn_id, '{bank}' AS bank_id,
+                       'ACC_{bi}_' || (i % {n_accounts // 3}) AS account_id,
+                       {ts_expr} AS txn_ts, '{prec}' AS ts_precision,
+                       round(50 + random() * 3000, 2) AS amount,
+                       CASE WHEN i % 3 = 0 THEN 'C' ELSE 'D' END AS dc,
+                       CASE WHEN i % 10 < 6 THEN 'UPI' WHEN i % 10 = 6 THEN 'IMPS'
+                            WHEN i % 10 = 7 THEN 'ATM' WHEN i % 10 = 8 THEN 'POS'
+                            ELSE 'CHARGES' END AS channel_std,
+                       CASE WHEN i % 50 = 0 THEN 'FAILED' ELSE 'SUCCESS' END AS status_std,
+                       i % 37 + (i % {n_accounts // 3}) * 3 AS key,
+                       i % 4 = 0 AS is_shop,
+                       NULL::VARCHAR AS mcc,
+                       CASE WHEN '{prec}' = 'date' THEN NULL ELSE round(random() * 50000, 2) END
+                           AS balance_after,
+                       (i % 10 = 9) AS is_system_entry
+                FROM (SELECT i, TIMESTAMP '2024-04-01' + to_seconds(i * 1500 + {bi} * 7) AS base_ts
+                      FROM range({n_txn}) r(i)))
             ) TO '{p(f"transactions/harmonised/{bank}/part-0.parquet")}' (FORMAT PARQUET)
         """)
 
@@ -71,17 +89,21 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
     con.execute(f"""
         COPY (SELECT * FROM (VALUES
           ('K1','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-01-10 10:00:00','second',500.0,'D','UPI',
-           'SUCCESS','PAYEE_A','individual',NULL,10000.0,false),
+           'SUCCESS','**aaaaa@pst','individual',NULL,10000.0,false),
           ('K2','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-01-10 10:00:00','second',300.0,'D','UPI',
-           'SUCCESS','PAYEE_B','individual',NULL,9700.0,false),
+           'SUCCESS','**bbbbb@pst','individual',NULL,9700.0,false),
           ('K3','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-01-10 10:30:00','second',200.0,'D','UPI',
-           'SUCCESS','PAYEE_A','individual',NULL,9500.0,false),
+           'SUCCESS','**aaaaa@pst','individual',NULL,9500.0,false),
           ('K4','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-01-12 09:00:00','second',9000.0,'D','UPI',
-           'SUCCESS','PAYEE_NEW','individual',NULL,500.0,false),
+           'SUCCESS','**ewguy@pst','individual',NULL,500.0,false),
           ('K5','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-11-05 12:00:00','second',100.0,'D','UPI',
-           'SUCCESS','PAYEE_A','individual',NULL,400.0,false),
+           'SUCCESS','**aaaaa@pst','individual',NULL,400.0,false),
           ('K6','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-02-01 12:00:00','second',100.0,'D','UPI',
-           'SUCCESS','PAYEE_A','individual',NULL,-500.0,false)
+           'SUCCESS','**aaaaa@pst','individual',NULL,-500.0,false),
+          ('K7','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-02-02 12:00:00','second',700.0,'D','IMPS',
+           'SUCCESS','','individual',NULL,5000.0,false),
+          ('K8','BNK_SAH','ACC_KNOWN',TIMESTAMP '2025-02-03 12:00:00','second',800.0,'D','IMPS',
+           'SUCCESS','','individual',NULL,4200.0,false)
         ) t(txn_id,bank_id,account_id,txn_ts,ts_precision,amount,dc,channel_std,status_std,
             cp_identifier,cp_type,mcc,balance_after,is_system_entry))
         TO '{p("transactions/harmonised/BNK_SAH/part-known.parquet")}' (FORMAT PARQUET)
@@ -179,11 +201,15 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
     con.execute(f"""
         COPY (
           SELECT 'PR_' || cp_identifier || '_' || bank_id AS payee_ref, bank_id,
-                 cp_identifier AS payee_identifier, any_value(cp_type) AS payee_type,
-                 CASE WHEN cp_identifier = 'PAYEE_NEW' THEN TIMESTAMP '2025-01-10'
+                 CASE WHEN cp_identifier LIKE '**%@%' THEN 'person' || substr(cp_identifier, 3)
+                      WHEN any_value(cp_type) = 'merchant'
+                          THEN lower(replace(cp_identifier, ' ', '')) || '.1@okb'
+                      ELSE '' END AS payee_identifier,
+                 any_value(cp_type) AS payee_type,
+                 CASE WHEN cp_identifier = '**ewguy@pst' THEN TIMESTAMP '2025-01-10'
                       ELSE TIMESTAMP '2023-06-01' END AS vpa_created_date,
                  min(txn_ts) AS first_seen_ts
-          FROM txn GROUP BY bank_id, cp_identifier
+          FROM txn WHERE cp_identifier <> '' GROUP BY bank_id, cp_identifier
         ) TO '{p("payees/payee_registry.parquet")}' (FORMAT PARQUET)
     """)
     con.execute(f"""
@@ -197,12 +223,15 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
     con.execute(f"""
         COPY (
           SELECT account_id, 'PR_' || cp_identifier || '_' || bank_id AS payee_ref,
-                 strftime(txn_ts, '%Y-%m') AS month, count(*) AS n_txn, sum(amount) AS amount
-          FROM txn WHERE dc = 'D' AND bank_id = 'BNK_SAH' GROUP BY 1, 2, 3
+                 date_diff('month', DATE '2024-04-01', CAST(txn_ts AS DATE)) + 1 AS month,
+                 count(*) AS n_txn, sum(amount) AS amount
+          FROM txn WHERE dc = 'D' AND status_std = 'SUCCESS' AND NOT is_system_entry
+            AND bank_id = 'BNK_SAH' AND cp_identifier <> ''
+          GROUP BY 1, 2, 3
         ) TO '{p("network/BNK_SAH/part-0.parquet")}' (FORMAT PARQUET)
     """)
     con.execute(f"""
-        COPY (SELECT 'ACC_X' account_id, 'PAYEE_NEW' vpa, TIMESTAMP '2025-01-11' listed_ts,
+        COPY (SELECT 'ACC_X' account_id, 'personewguy@pst' vpa, TIMESTAMP '2025-01-11' listed_ts,
                      'complaint' source)
         TO '{p("payees/negative_registry.parquet")}' (FORMAT PARQUET)
     """)

@@ -54,7 +54,7 @@ def build_history(con, account_sample=1.0):
         SELECT txn_id, bank_id, account_id,
                CAST(txn_ts AS TIMESTAMP) AS ts, ts_precision,
                CAST(amount AS DOUBLE) AS amount, channel_std,
-               cp_identifier, cp_type, mcc,
+               NULLIF(trim(cp_identifier), '') AS cp_identifier, cp_type, mcc,
                CAST(balance_after AS DOUBLE) AS balance_after,
                channel_std IN ({TRANSFER_SQL}) AS is_transfer
         FROM txn
@@ -114,19 +114,21 @@ def build_payee_history(con):
         """,
     )
     # How many brand-new payees this account started paying recently.
+    NEW = "pay_n_prior = 0 AND is_transfer AND cp_identifier IS NOT NULL"  # noqa: N806
     _step(
         con,
         "f_newpay",
         f"""
         CREATE OR REPLACE TABLE f_newpay AS
         SELECT txn_id,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND is_transfer THEN 1 ELSE 0 END)
-                        OVER w24, 0) AS acct_new_payees_24h,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND is_transfer THEN 1 ELSE 0 END)
-                        OVER w7, 0) AS acct_new_payees_7d,
-               COALESCE(sum(CASE WHEN ts - pay_first_ts <= INTERVAL 7 DAYS
-                                   OR pay_n_prior = 0 THEN amount ELSE 0 END)
-                        OVER w7, 0) AS acct_amt_to_young_payees_7d
+               COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w24, 0)
+                   AS acct_new_payees_24h,
+               COALESCE(sum(CASE WHEN {NEW} THEN 1 ELSE 0 END) OVER w7, 0)
+                   AS acct_new_payees_7d,
+               COALESCE(sum(CASE WHEN cp_identifier IS NOT NULL
+                                  AND (ts - pay_first_ts <= INTERVAL 7 DAYS OR pay_n_prior = 0)
+                                 THEN amount ELSE 0 END) OVER w7, 0)
+                   AS acct_amt_to_young_payees_7d
         FROM f_pay
         WINDOW w24 AS {_w('account_id', '24 HOURS')},
                w7  AS {_w('account_id', '7 DAYS')}
@@ -142,10 +144,10 @@ def build_payee_history(con):
         SELECT txn_id,
                count(*) OVER wc_all AS payee_n_prior,
                count(*) OVER wc7    AS payee_n_7d,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 THEN 1 ELSE 0 END) OVER wc7, 0)
-                                    AS payee_new_payers_7d,
-               COALESCE(sum(CASE WHEN pay_n_prior = 0 THEN 1 ELSE 0 END) OVER wc1, 0)
-                                    AS payee_new_payers_24h
+               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND cp_identifier IS NOT NULL
+                                 THEN 1 ELSE 0 END) OVER wc7, 0) AS payee_new_payers_7d,
+               COALESCE(sum(CASE WHEN pay_n_prior = 0 AND cp_identifier IS NOT NULL
+                                 THEN 1 ELSE 0 END) OVER wc1, 0) AS payee_new_payers_24h
         FROM f_pay
         WINDOW wc_all AS {_w('bank_id, cp_identifier', None)},
                wc7    AS {_w('bank_id, cp_identifier', '7 DAYS')},
@@ -314,21 +316,157 @@ def build_device_tables(con, available):
         )
 
 
-def build_payee_registry(con, available):
-    """Step 7: payee registry (UPI ID age), daily payers, negative list."""
+def _mask_length(con):
+    """Transactions hide UPI IDs as '**' + last k letters + '@handle'. Find k."""
+    rows = con.execute(
+        """
+        SELECT mode(length(split_part(substr(cp_identifier, 3), '@', 1)))
+        FROM cand WHERE cp_identifier LIKE '**%@%'
+        """
+    ).fetchall()
+    return rows[0][0] if rows and rows[0][0] else None
+
+
+def _mask(col, k):
+    """SQL that hides a full UPI ID the same way the transactions do."""
+    return (
+        f"'**' || right(split_part({col}, '@', 1), {int(k)}) || '@' || split_part({col}, '@', 2)"
+    )
+
+
+def build_payee_links(con, available):
+    """Step 7a: link each payment's payee to the D3 payee id (payee_ref).
+
+    Two routes, because transactions hide the payee:
+      network  D3 network lists account -> payee_ref with monthly totals.
+               Match on account + month + amount total. Works for bank transfers too.
+      mask     Hide each full UPI ID in the payee registry the way transactions do
+               (zubairsyed83403@pst -> **83403@pst) and match. Only kept when the
+               hidden ID points to exactly one payee at that bank.
+    """
+    # route 1: network
+    if "network" in available:
+        _step(
+            con,
+            "tagg",
+            """
+            CREATE OR REPLACE TABLE tagg AS
+            SELECT account_id, cp_identifier,
+                   date_diff('month', DATE '2024-04-01', CAST(ts AS DATE)) + 1 AS m1,
+                   round(sum(amount)) AS amt
+            FROM hist
+            WHERE cp_identifier IS NOT NULL
+              AND account_id IN (SELECT DISTINCT account_id FROM cand)
+            GROUP BY 1, 2, 3
+            """,
+        )
+        _step(
+            con,
+            "nw",
+            """
+            CREATE OR REPLACE TABLE nw AS
+            SELECT account_id, payee_ref, TRY_CAST(month AS INT) AS m,
+                   round(CAST(amount AS DOUBLE)) AS amt
+            FROM network
+            WHERE account_id IN (SELECT DISTINCT account_id FROM cand)
+            """,
+        )
+        # Which month numbering does the network use? Try the two likely ones.
+        best, best_n = 0, -1
+        for off in (0, -1):
+            n = con.execute(
+                f"""
+                SELECT count(*) FROM tagg t JOIN nw
+                  ON nw.account_id = t.account_id AND nw.m = t.m1 + {off} AND nw.amt = t.amt
+                WHERE hash(t.account_id) % 20 = 0
+                """
+            ).fetchall()[0][0]
+            print(f"    network month offset {off:+d}: {n:,} sample matches")
+            if n > best_n:
+                best, best_n = off, n
+        _step(
+            con,
+            "plink_net",
+            f"""
+            CREATE OR REPLACE TABLE plink_net AS
+            SELECT account_id, cp_identifier,
+                   arg_max(payee_ref, months) AS payee_ref, max(months) AS months_matched
+            FROM (SELECT t.account_id, t.cp_identifier, nw.payee_ref, count(*) AS months
+                  FROM tagg t JOIN nw
+                    ON nw.account_id = t.account_id AND nw.m = t.m1 + {best}
+                   AND nw.amt = t.amt
+                  GROUP BY 1, 2, 3)
+            GROUP BY 1, 2
+            """,
+        )
+
+    # route 2: hidden UPI ID
+    k = _mask_length(con) if "payees" in available else None
+    if k:
+        print(f"    hidden UPI IDs keep the last {k} letters")
+        _step(
+            con,
+            "plink_mask",
+            f"""
+            CREATE OR REPLACE TABLE plink_mask AS
+            SELECT bank_id, mask AS cp_identifier, any_value(payee_ref) AS payee_ref
+            FROM (SELECT bank_id, payee_ref, {_mask('payee_identifier', k)} AS mask
+                  FROM payees WHERE payee_identifier LIKE '%@%')
+            WHERE mask IN (SELECT DISTINCT cp_identifier FROM cand)
+            GROUP BY bank_id, mask
+            HAVING count(DISTINCT payee_ref) = 1
+            """,
+        )
+
+    has_net, has_mask = _exists(con, "plink_net"), _exists(con, "plink_mask")
+    joins, ref = [], "CAST(NULL AS VARCHAR)"
+    method = "CAST(NULL AS VARCHAR)"
+    if has_net:
+        joins.append(
+            "LEFT JOIN plink_net pn ON pn.account_id = c.account_id "
+            "AND pn.cp_identifier = c.cp_identifier"
+        )
+    if has_mask:
+        joins.append(
+            "LEFT JOIN plink_mask pm ON pm.bank_id = c.bank_id "
+            "AND pm.cp_identifier = c.cp_identifier"
+        )
+    if has_net and has_mask:
+        ref = "COALESCE(pn.payee_ref, pm.payee_ref)"
+        method = ("CASE WHEN pn.payee_ref IS NOT NULL THEN 'network' "
+                  "WHEN pm.payee_ref IS NOT NULL THEN 'mask' END")
+    elif has_net:
+        ref, method = "pn.payee_ref", "CASE WHEN pn.payee_ref IS NOT NULL THEN 'network' END"
+    elif has_mask:
+        ref, method = "pm.payee_ref", "CASE WHEN pm.payee_ref IS NOT NULL THEN 'mask' END"
+    _step(
+        con,
+        "cand_l",
+        f"""
+        CREATE OR REPLACE TABLE cand_l AS
+        SELECT c.*, {ref} AS payee_ref, {method} AS payee_link_method
+        FROM cand c {' '.join(joins)}
+        """,
+    )
+    return k
+
+
+def build_payee_registry(con, available, mask_len=None):
+    """Step 7b: payee facts by payee_ref (UPI ID age, first seen, daily payers),
+    and the negative registry (reported accounts / UPI IDs)."""
     if "payees" in available:
         _step(
             con,
             "preg",
             """
             CREATE OR REPLACE TABLE preg AS
-            SELECT bank_id, payee_identifier,
-                   any_value(payee_ref) AS payee_ref,
+            SELECT payee_ref,
                    any_value(payee_type) AS payee_type,
-                   min(CAST(vpa_created_date AS TIMESTAMP)) AS vpa_created_date
+                   min(CAST(vpa_created_date AS TIMESTAMP)) AS vpa_created_date,
+                   min(CAST(first_seen_ts AS TIMESTAMP)) AS first_seen_ts
             FROM payees
-            WHERE payee_identifier IN (SELECT DISTINCT cp_identifier FROM cand)
-            GROUP BY bank_id, payee_identifier
+            WHERE payee_ref IN (SELECT DISTINCT payee_ref FROM cand_l)
+            GROUP BY payee_ref
             """,
         )
         if "payee_daily" in available:
@@ -348,15 +486,30 @@ def build_payee_registry(con, available):
                 """,
             )
     if "negative" in available:
-        _step(
-            con,
-            "neg",
-            """
-            CREATE OR REPLACE TABLE neg AS
-            SELECT vpa, min(CAST(listed_ts AS TIMESTAMP)) AS listed_ts
-            FROM negative WHERE vpa IS NOT NULL GROUP BY vpa
-            """,
-        )
+        # by payee_ref: full UPI ID in the negative list = full ID in the registry
+        if "payees" in available:
+            _step(
+                con,
+                "neg_ref",
+                """
+                CREATE OR REPLACE TABLE neg_ref AS
+                SELECT p.payee_ref, min(CAST(n.listed_ts AS TIMESTAMP)) AS listed_ts
+                FROM negative n JOIN payees p ON p.payee_identifier = n.vpa
+                WHERE n.vpa IS NOT NULL GROUP BY 1
+                """,
+            )
+        # by hidden UPI ID, for payments we could not link to a payee_ref
+        if mask_len:
+            _step(
+                con,
+                "neg_mask",
+                f"""
+                CREATE OR REPLACE TABLE neg_mask AS
+                SELECT {_mask('vpa', mask_len)} AS mask,
+                       min(CAST(listed_ts AS TIMESTAMP)) AS listed_ts
+                FROM negative WHERE vpa LIKE '%@%' GROUP BY 1
+                """,
+            )
 
 
 def _exists(con, name):
@@ -366,7 +519,10 @@ def _exists(con, name):
 
 def build_feature_table(con):
     """Step 8: join everything into one row per candidate payment."""
-    has = {t: _exists(con, t) for t in ("bind", "mchg", "sess", "stx", "preg", "pdp", "neg")}
+    has = {
+        t: _exists(con, t)
+        for t in ("bind", "mchg", "sess", "stx", "preg", "pdp", "neg_ref", "neg_mask")
+    }
 
     joins, cols = [], []
 
@@ -406,31 +562,44 @@ def build_feature_table(con):
     else:
         cols += ["0 AS has_session"]
     if has["preg"]:
-        joins.append(
-            "LEFT JOIN preg p ON p.bank_id = c.bank_id AND p.payee_identifier = c.cp_identifier"
-        )
+        joins.append("LEFT JOIN preg p ON p.payee_ref = c.payee_ref")
         cols += [
             "CASE WHEN p.vpa_created_date <= c.ts "
             "THEN date_diff('hour', p.vpa_created_date, c.ts) / 24.0 END AS payee_vpa_age_days",
+            # first time anyone at this bank paid this payee (0 = never before)
+            "CASE WHEN p.first_seen_ts IS NULL THEN NULL WHEN p.first_seen_ts < c.ts "
+            "THEN date_diff('hour', p.first_seen_ts, c.ts) / 24.0 ELSE 0 END "
+            "AS payee_bank_age_days",
             "p.payee_type AS payee_type",
         ]
         if has["pdp"]:
             joins.append(
-                "ASOF LEFT JOIN pdp ON pdp.payee_ref = p.payee_ref "
+                "ASOF LEFT JOIN pdp ON pdp.payee_ref = c.payee_ref "
                 "AND CAST(c.ts AS DATE) > pdp.d"
             )
             cols += [
-                "CASE WHEN date_diff('day', pdp.d, CAST(c.ts AS DATE)) <= 7 "
+                "CASE WHEN c.payee_ref IS NULL THEN NULL "
+                "WHEN date_diff('day', pdp.d, CAST(c.ts AS DATE)) <= 7 "
                 "THEN pdp.payers_7d ELSE 0 END AS payee_daily_payers_7d",
-                "CASE WHEN date_diff('day', pdp.d, CAST(c.ts AS DATE)) = 1 "
+                "CASE WHEN c.payee_ref IS NULL THEN NULL "
+                "WHEN date_diff('day', pdp.d, CAST(c.ts AS DATE)) = 1 "
                 "THEN pdp.distinct_payers ELSE 0 END AS payee_daily_payers_prev_day",
             ]
-    if has["neg"]:
-        joins.append("LEFT JOIN neg n ON n.vpa = c.cp_identifier AND n.listed_ts < c.ts")
-        cols += ["CASE WHEN n.vpa IS NOT NULL THEN 1 ELSE 0 END AS payee_on_negative_list"]
+    neg_terms = []
+    if has["neg_ref"]:
+        joins.append("LEFT JOIN neg_ref nr ON nr.payee_ref = c.payee_ref")
+        neg_terms.append("nr.listed_ts < c.ts")
+    if has["neg_mask"]:
+        joins.append("LEFT JOIN neg_mask nm ON nm.mask = c.cp_identifier")
+        neg_terms.append("nm.listed_ts < c.ts")
+    if neg_terms:
+        cols += [
+            f"CASE WHEN {' OR '.join(neg_terms)} THEN 1 ELSE 0 END AS payee_on_negative_list"
+        ]
 
     extra = ",\n               ".join(cols)
     join_sql = "\n        ".join(joins)
+    KNOWN = "CASE WHEN c.cp_identifier IS NULL THEN NULL ELSE"  # noqa: N806
 
     _step(
         con,
@@ -468,13 +637,22 @@ def build_feature_table(con):
                    AS drains_balance,
 
                -- 2. who is receiving it?
-               CASE WHEN fp.pay_n_prior = 0 THEN 1 ELSE 0 END AS first_time_payee,
-               fp.pay_n_prior AS n_prior_to_payee,
-               date_diff('hour', fp.pay_first_ts, c.ts) / 24.0 AS days_since_first_to_payee,
-               fp.pay_n_24h AS n_to_payee_24h, fp.pay_sum_24h AS sum_to_payee_24h,
-               fp.pay_sum_7d AS sum_to_payee_7d,
+               -- (empty payee ID = unknown: these stay NULL instead of lumping
+               --  every unknown payee together as one "person")
+               CASE WHEN c.cp_identifier IS NULL THEN NULL
+                    WHEN fp.pay_n_prior = 0 THEN 1 ELSE 0 END AS first_time_payee,
+               {KNOWN} fp.pay_n_prior END AS n_prior_to_payee,
+               {KNOWN} date_diff('hour', fp.pay_first_ts, c.ts) / 24.0 END
+                   AS days_since_first_to_payee,
+               {KNOWN} fp.pay_n_24h END AS n_to_payee_24h,
+               {KNOWN} fp.pay_sum_24h END AS sum_to_payee_24h,
+               {KNOWN} fp.pay_sum_7d END AS sum_to_payee_7d,
                fn.acct_new_payees_24h, fn.acct_new_payees_7d, fn.acct_amt_to_young_payees_7d,
-               fy.payee_n_prior, fy.payee_n_7d, fy.payee_new_payers_7d, fy.payee_new_payers_24h,
+               {KNOWN} fy.payee_n_prior END AS payee_n_prior,
+               {KNOWN} fy.payee_n_7d END AS payee_n_7d,
+               {KNOWN} fy.payee_new_payers_7d END AS payee_new_payers_7d,
+               {KNOWN} fy.payee_new_payers_24h END AS payee_new_payers_24h,
+               c.payee_ref, c.payee_link_method,
 
                -- account and customer (static facts)
                date_diff('day', a.open_date, c.ts) AS account_age_days,
@@ -485,7 +663,7 @@ def build_feature_table(con):
 
                -- 3 + 4. phone, device and session signals
                {extra}
-        FROM cand c
+        FROM cand_l c
         JOIN f_acct   fa USING (txn_id)
         JOIN f_pay    fp USING (txn_id)
         JOIN f_newpay fn USING (txn_id)
@@ -551,12 +729,25 @@ def diagnostics(con):
             "round(avg(CASE WHEN is_fraud = 1 THEN has_session END), 4) FROM features"
         ),
     }
+    checks["payee linked: share (all / fraud)"] = (
+        "SELECT round(avg(CASE WHEN payee_ref IS NOT NULL THEN 1 ELSE 0 END), 4), "
+        "round(avg(CASE WHEN is_fraud = 1 THEN CASE WHEN payee_ref IS NOT NULL THEN 1 "
+        "ELSE 0 END END), 4) FROM features"
+    )
+    checks["payee linked by channel x method"] = (
+        "SELECT channel_std, payee_link_method, count(*) n, sum(is_fraud) frauds "
+        "FROM features WHERE cp_type = 'individual' GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    checks["unknown payee (empty ID) by bank"] = (
+        "SELECT bank_id, count(*) FROM cand WHERE cp_identifier IS NULL GROUP BY 1 ORDER BY 1"
+    )
     if _exists(con, "preg"):
-        checks["payee registry match rate"] = (
-            "SELECT round(avg(CASE WHEN payee_vpa_age_days IS NOT NULL OR payee_type IS NOT NULL "
-            "THEN 1 ELSE 0 END), 4) FROM features"
+        checks["UPI ID age known (all / fraud)"] = (
+            "SELECT round(avg(CASE WHEN payee_vpa_age_days IS NOT NULL THEN 1 ELSE 0 END), 4), "
+            "round(avg(CASE WHEN is_fraud = 1 THEN CASE WHEN payee_vpa_age_days IS NOT NULL "
+            "THEN 1 ELSE 0 END END), 4) FROM features"
         )
-    if _exists(con, "neg"):
+    if "payee_on_negative_list" in {r[0] for r in con.execute("DESCRIBE features").fetchall()}:
         checks["payments to negative-list payees (all / fraud)"] = (
             "SELECT sum(payee_on_negative_list), "
             "sum(CASE WHEN is_fraud = 1 THEN payee_on_negative_list END) FROM features"

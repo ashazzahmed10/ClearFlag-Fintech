@@ -115,6 +115,27 @@ All 1,784 complaints have a stated RRN, amount and date. Harmonised transactions
 - `share_of_balance` and `drains_balance` are now empty when the account was already overdrawn. Before, they produced negative shares.
 - Lift report bins now merge repeated values (no more several "0 to 0" bins).
 
+## How payees are written (from `03_inspect_ids.py`)
+
+| Where | Example | Meaning |
+|---|---|---|
+| Transactions, shops | `ROYAL BITES` | Shop name |
+| Transactions, UPI to a person | `**83403@pst` | UPI ID hidden: `**` + last 5 letters + `@handle` |
+| Transactions, IMPS/NEFT/RTGS | `KNKX08SY9L2/XXXX5250` | Bank code + last 4 digits of the account |
+| Transactions, Meridian IMPS/NEFT/RTGS | *(empty)* | No payee recorded |
+| D3 payee registry | `zubairsyed83403@pst` | Full UPI ID (blank for account payees) |
+| D3 negative registry | `shoaibrahman5928@sahyadri` | Full UPI ID of a reported account |
+| D3 network | `PAY_7A4WSVJVHC`, month `8` | Payee id + month number (1 = Apr 2024) and monthly total |
+
+**Why the first try failed:** the transactions hide the ID, so nothing matched the full IDs. The 5% "matches" were empty IDs matching empty IDs.
+
+**The fix** (`features.build_payee_links`):
+1. **Network route:** match account + month + monthly amount to the network table. This gives the payee id for UPI *and* bank transfers. The month numbering is detected automatically.
+2. **Hidden-ID route:** hide each full UPI ID in the registry the same way (`zubairsyed83403@pst` → `**83403@pst`) and match. A match is kept only when the hidden ID points to exactly one payee at that bank.
+3. **Empty payee IDs now mean "unknown".** Before, all of Meridian's empty IDs counted as one person, so most of its bank transfers looked like "repeat payee".
+
+New payee features once linked: `payee_vpa_age_days` (UPI ID age), `payee_bank_age_days` (first time anyone at the bank paid them), daily distinct payers (from the full data, not the 15% sample), and the negative list (by payee id or hidden ID).
+
 ## Leakage rules we follow
 
 - Features use only rows with a timestamp strictly before the payment. Same-second payments do not see each other, and for Meridian (date only) the same day is excluded.
