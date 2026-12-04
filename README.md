@@ -1,5 +1,103 @@
 # ClearFlag
 
-A fraud alarm that checks a payment before the money leaves, built for small co-operative and regional banks.
+**A fraud alarm that checks a payment before the money leaves, built for small co-operative and regional banks.**
 
-Team CodeZephyr · FinTech Innovation Hackathon 2026, Mangaluru (AIMIT, RBIH) · Track 1: fraud detection
+Team CodeZephyr (Mohammed Ashaz Ahmed, Musavir Mehdi Mir) · FinTech Innovation Hackathon 2026, Mangaluru (AIMIT, RBIH) · Track 1: fraud detection
+
+---
+
+## The idea
+
+UPI scams empty accounts in minutes. Big payment apps now warn their own users, but small co-operative and regional banks have no team to build that, so their customers (often rural, older or new to UPI) are left unprotected.
+
+ClearFlag plugs into a bank's app. Before each payment it gives a **risk score from 0 to 100**, the **top three reasons in plain Kannada or English**, and an action: **allow**, **verify** (OTP + call) or **hold** for the bank to review.
+
+It answers four questions about every payment:
+
+| Check | Examples of signals |
+|---|---|
+| 1. Is this normal for you? | amount vs your usual, several payments in a short time, share of balance used |
+| 2. Who is receiving it? | first time you pay them, UPI ID created days ago, many new payers arriving, negative registry |
+| 3. Is your phone OK? | new device just bound, mobile number just changed (SIM swap) |
+| 4. Is someone coaching you? | on a phone call, screen sharing, new payee added, OTP login |
+
+Every feature uses only information from **before** the payment, so the same logic can run live.
+
+## Repository layout
+
+```
+├── scripts/
+│   ├── 01_explore_d5.py        Step 1: explore the dataset (counts, labels, banks, signals)
+│   └── 02_build_features.py    Step 2: build the feature table + lift report
+├── src/clearflag/
+│   ├── config.py               dates, channels, table paths: change settings here
+│   ├── db.py                   finding the data, DuckDB helpers
+│   ├── features.py             all feature SQL (past-only windows, joins)
+│   └── report.py               lift report (which features separate fraud)
+├── tests/
+│   ├── mock_data.py            small fake dataset with the same columns as D5
+│   └── test_pipeline.py        end-to-end tests with exact expected values
+├── docs/
+│   └── DATA_NOTES.md           what we learned about the data, and the decisions it led to
+└── requirements.txt
+```
+
+## Running it on Kaggle
+
+The data is large (D5 alone has 67M transactions), so run on Kaggle where it already lives.
+
+1. Create a notebook and **Add Input** → `fih26-d5-lite-sample`.
+2. In a cell:
+
+```bash
+!git clone https://github.com/ashazzahmed10/ClearFlag-Fintech.git
+%cd ClearFlag-Fintech
+!pip install -q duckdb
+```
+
+3. Explore the data (a few minutes):
+
+```bash
+!python scripts/01_explore_d5.py
+```
+
+4. Build features. Do a quick 10% test first, then the full run:
+
+```bash
+!python scripts/02_build_features.py --account-sample 0.1 --out outputs_test
+!python scripts/02_build_features.py --out outputs --memory-limit 24GB
+```
+
+The data folder is found automatically. If not, add `--data /kaggle/input/...`.
+Outputs (`features_train.parquet`, `features_eval.parquet`, logs) go to the `--out` folder. Download the `*_log.txt` files to share results.
+
+## Running the tests
+
+```bash
+pip install -r requirements.txt
+pytest -q
+```
+
+The tests build a small fake dataset and check exact values. For example, two payments in the same second must not count each other as history, and a fraud payment to a 2-day-old UPI ID must show `payee_vpa_age_days ≈ 2.4`. GitHub runs them on every push and pull request.
+
+## Data and evaluation in one paragraph
+
+We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 2024 to Mar 2026): **D1** transactions and labels, **D3** devices, sessions and payees, **S5** calls and messages, and **D5**, a 15% sample of D1 + D3 for development. Training labels end on 2025-09-30. The leaderboard scores every successful debit from Oct 2025 to Mar 2026 by **average precision**. Details, numbers and caveats are in [docs/DATA_NOTES.md](docs/DATA_NOTES.md).
+
+## Roadmap
+
+- [x] Explore D5 (`01_explore_d5.py`)
+- [x] Feature table + lift report (`02_build_features.py`)
+- [ ] Rules baseline (5–6 if-then rules) as the bar the model must beat
+- [ ] LightGBM model, time-based validation (fit to Mar 2025, validate Apr–Jun 2025)
+- [ ] SHAP top-3 reasons → English and Kannada sentences
+- [ ] Leaderboard submission (`txn_id,score`)
+- [ ] S5 call and message features (call from a risky number just before paying)
+- [ ] API, customer app and bank dashboard (Musavir)
+
+## Working on this repo
+
+- `main` always works. New work goes on a branch (`feature/...`, `fix/...`) and is merged through a pull request after the tests pass.
+- Never commit data, outputs or keys. `.gitignore` already blocks `*.parquet`, `outputs/`, `kaggle.json` and `.env`.
+- Settings live in `src/clearflag/config.py`, not inside scripts.
+- When you add a feature, add it to `report.py` so it appears in the lift report, and test it in `tests/`.
