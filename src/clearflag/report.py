@@ -69,6 +69,20 @@ def _columns(con, table):
     return {r[0] for r in query(con, f"DESCRIBE {table}")[1]}
 
 
+def _binned_sql(con, f, n_bins, stats):
+    """Bins from quantile cut points. Repeated cut points merge, so a column that is
+    mostly 0 gets one '0' bin instead of several identical ones."""
+    qs = ", ".join(str(i / n_bins) for i in range(1, n_bins))
+    cuts = query(con, f"SELECT quantile_disc({f}, [{qs}]) FROM lr WHERE {f} IS NOT NULL")[1]
+    cuts = sorted({c for c in (cuts[0][0] or []) if c is not None})
+    case = " ".join(f"WHEN {f} <= {float(c)!r} THEN {i + 1}" for i, c in enumerate(cuts))
+    bin_expr = f"CASE WHEN {f} IS NULL THEN NULL {case} ELSE {len(cuts) + 1} END"
+    return f"""
+        SELECT {bin_expr} AS bin, round(min({f}), 2) AS lo, round(max({f}), 2) AS hi, {stats}
+        FROM lr GROUP BY 1 ORDER BY 1 NULLS LAST
+    """
+
+
 def lift_report(con, parquet_path, n_bins=5):
     con.execute(f"CREATE OR REPLACE VIEW lr AS SELECT * FROM read_parquet('{parquet_path}')")
     cols = _columns(con, "lr")
@@ -100,22 +114,11 @@ def lift_report(con, parquet_path, n_bins=5):
         if f in cols:
             show(f, f"SELECT {f} AS value, {stats} FROM lr GROUP BY 1 ORDER BY 1 NULLS LAST")
 
-    print("\n" + "=" * 78 + f"\nNUMERIC FEATURES ({n_bins} equal-size bins, NULL shown apart)\n"
-          + "=" * 78)
+    print("\n" + "=" * 78 + f"\nNUMERIC FEATURES (up to {n_bins} bins of similar size; "
+          "equal values share a bin; NULL shown apart)\n" + "=" * 78)
     for f in NUMERIC:
         if f in cols:
-            show(
-                f,
-                f"""
-                WITH b AS (
-                    SELECT *, CASE WHEN {f} IS NULL THEN NULL
-                                   ELSE ntile({n_bins}) OVER (PARTITION BY {f} IS NULL
-                                                              ORDER BY {f}) END AS bin
-                    FROM lr)
-                SELECT bin, round(min({f}), 2) AS lo, round(max({f}), 2) AS hi, {stats}
-                FROM b GROUP BY bin ORDER BY bin NULLS LAST
-                """,
-            )
+            show(f, _binned_sql(con, f, n_bins, stats))
 
     print("\n" + "=" * 78 + "\nCATEGORICAL FEATURES (top 12 by payments)\n" + "=" * 78)
     for f in CATEGORICAL:

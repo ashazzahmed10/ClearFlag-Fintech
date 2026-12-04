@@ -50,7 +50,7 @@ OTP login: 1.47% of OTP sessions are fraud, against about 0.12% for MPIN, biomet
 
 **Scams are usually several payments.** Of 1,581 victim accounts, 76% have 2 or more fraud payments, and some have up to 27. **Decision:** burst features (repeat payments to a new payee, new payees in the last day or week).
 
-**Fraud happens mostly in the daytime.** It peaks from 12:00 to 20:00, and only about 22% falls between 00:00 and 06:00.
+**Most fraud happens in the daytime, but a night payment is riskier.** Frauds peak from 12:00 to 20:00, and only about 22% fall between 00:00 and 06:00. Normal payments are much rarer at night, though, so a payment between 00:00 and 06:00 is about 6× more likely to be fraud (feature run below).
 
 **Sahyadri National Bank** (rural, pensioners) has 60% of the frauds, about 4× Meridian's rate per debit.
 
@@ -77,6 +77,43 @@ Days from payment to report: median 4, p75 17, p90 42, max 314. Sep 2025 shows 2
 ## Complaints
 
 All 1,784 complaints have a stated RRN, amount and date. Harmonised transactions have no RRN, so we match on account + amount + date (`label_complaint`). Categories give real scam types for reasons and the pitch: link/KYC update, refund QR, investment app, threat call/arrest, task job, SIM stopped working, screen share app, loan app harassment, blackmail, unauthorised debit, and online purchase not delivered.
+
+## First feature run (10% of D5 accounts, 2026-12-04)
+
+`02_build_features.py --account-sample 0.1` took 4.3 minutes: 3.0M candidate payments (2.1M train, 0.9M eval) and 610 reported frauds. There were no duplicate rows.
+
+**Lift** = fraud rate in a group ÷ overall fraud rate (0.029%). Lift 10 means "10× more likely than an average payment".
+
+| Signal | Lift | Payments with it | Frauds |
+|---|---|---|---|
+| Screen sharing in the session | 419 | 296 | 36 |
+| First session on this device | 199 | 1,762 | 102 |
+| On a phone call | 96 | 2,016 | 56 |
+| New payee added in the session | 95 | 7,877 | 217 |
+| OTP login | 57 | 6,507 | 107 |
+| RTGS channel | 16 | 9,122 | 42 |
+| Device re-bound after MPIN reset | 13 | 21,543 | 83 |
+| Payment drains the balance (<10% left) | 12 | 16,417 | 57 |
+| SIM re-binding | 9 | 11,971 | 31 |
+| Any app session | 8 | 119,249 | 289 |
+| Night (00:00–06:00) | 6 | 57,243 | 103 |
+| Device bound in the last 66 days | 6 | 112,076 | 196 |
+| IMPS channel | 5 | 72,439 | 99 |
+| Payee seen ≤ 3 times before at this bank | 4.4 | 412,290 | 530 |
+
+**Every fraud went to an individual.** Merchant, cash and bank counterparties received 0 of 610 frauds. **Decision:** payments to those counterparties get the lowest score. This leaves about 35% of transfers to rank.
+
+**A young relationship is risky.** Payments to a payee first paid less than 88 days ago carry 224 of the frauds that went to known payees. Older relationships carry almost none.
+
+**What did not work:**
+- **Payee registry:** only 4.5% of payments matched (`cp_identifier` ≠ `payee_identifier`), so UPI ID age and daily payers are empty. The negative registry matched nothing. `03_inspect_ids.py` looks for the right link.
+- **Complaints:** 47 matched, all already reported frauds, so they add no new labels.
+- **Mobile number change:** too few cases to show a pattern.
+- **Weak or uneven:** customer age, account age and language. Kannada speakers had only 4 frauds, which is too few to read anything into.
+
+**Fixed after this run:**
+- `share_of_balance` and `drains_balance` are now empty when the account was already overdrawn. Before, they produced negative shares.
+- Lift report bins now merge repeated values (no more several "0 to 0" bins).
 
 ## Leakage rules we follow
 

@@ -37,6 +37,7 @@ TABLES = {
     "payees": "payees/payee_registry.parquet",
     "payee_daily": "payees/payee_daily_payers-*.parquet",
     "negative": "payees/negative_registry.parquet",
+    "network": "network",
 }
 BANKS_CSV = "reference/banks.csv"
 
