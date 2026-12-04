@@ -89,7 +89,7 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 
 - [x] Explore D5 (`01_explore_d5.py`)
 - [x] Feature table + lift report (`02_build_features.py`), tested on 10% of D5
-- [ ] Fix the payee link to the D3 payee registry and negative list (`03_inspect_ids.py`)
+- [x] Payee ID check (`03_inspect_ids.py`) and payee linking fix
 - [ ] Full D5 feature run
 - [ ] Rules baseline (5–6 if-then rules) as the bar the model must beat
 - [ ] LightGBM model, time-based validation (fit to Mar 2025, validate Apr–Jun 2025)

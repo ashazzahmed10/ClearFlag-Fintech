@@ -112,6 +112,27 @@ def test_fraud_payment_features(built):
     assert k4["payee_on_negative_list"] == 1
     assert k4["sess_active_call"] == 1 and k4["sess_otp_login"] == 1
     assert k4["customer_age"] == 65
+    assert k4["payee_link_method"] == "network"
+    assert k4["payee_bank_age_days"] == pytest.approx(0)
+
+
+def test_unknown_payee_is_not_a_repeat_payee(built):
+    for t in ["K7", "K8"]:
+        k = known(built, t)
+        assert k["first_time_payee"] is None and k["n_prior_to_payee"] is None
+        assert k["payee_ref"] is None
+
+
+def test_hidden_upi_ids_link_to_registry(built):
+    r = rows(built / "features_train.parquet",
+             "SELECT payee_link_method m, count(*) n FROM f "
+             "WHERE cp_type = 'individual' AND channel_std = 'UPI' GROUP BY 1")
+    by = {x["m"]: x["n"] for x in r}
+    assert by.get("mask", 0) > 0 and by.get("network", 0) > 0
+    r = rows(built / "features_train.parquet",
+             "SELECT count(*) n FROM f WHERE bank_id = 'BNK_MER' AND channel_std = 'UPI' "
+             "AND cp_type = 'individual' AND payee_vpa_age_days IS NULL")[0]
+    assert r["n"] == 0
 
 
 def test_eval_row(built):
