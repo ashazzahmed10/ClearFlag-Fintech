@@ -1,0 +1,2 @@
+# the real model (LightGBM, pandas, ...)
+-r ../../requirements.txt
