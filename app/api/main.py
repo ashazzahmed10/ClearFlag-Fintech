@@ -6,10 +6,10 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from scorer import score_payment
+from scorer import MODE, score_payment
 
 app = FastAPI(title='ClearFlag demo')
-app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173','http://127.0.0.1:5173'], allow_methods=['*'], allow_headers=['*'])
+app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
 payments = {}
 lock = Lock()
 
@@ -30,6 +30,10 @@ class Payment(BaseModel):
 class Review(BaseModel):
     decision: Literal['approved','rejected']
     note: str = Field(min_length=1,max_length=300)
+
+@app.get('/health')
+def health():
+    return {'ok': True, 'scorer': MODE}
 
 @app.post('/check-payment')
 def check_payment(payment: Payment):

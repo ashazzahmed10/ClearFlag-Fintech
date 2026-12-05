@@ -87,3 +87,37 @@ def test_summary_and_examples(client):
 def test_demo_page(client):
     r = client.get("/")
     assert r.status_code == 200 and "ClearFlag" in r.text
+
+
+def _load_app_api(model_dir, monkeypatch):
+    """Import app/api/main.py fresh, with the model folder set."""
+    import importlib
+
+    monkeypatch.setenv("CLEARFLAG_MODEL_DIR", str(model_dir))
+    monkeypatch.syspath_prepend(str(REPO / "app" / "api"))
+    for name in ("scorer", "main"):
+        sys.modules.pop(name, None)
+    return importlib.import_module("main")
+
+
+def test_phone_app_uses_the_real_model(client, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    main = _load_app_api(client.app.state.scorer.folder, monkeypatch)
+    app = TestClient(main.app)
+    assert app.get("/health").json()["scorer"] == "model"
+    d = app.post("/check-payment", json={"payee": "New contact", "amount": 8000,
+                                         "on_call": True, "first_time_payee": True}).json()
+    assert d["decision"] in ("allow", "verify", "hold") and 0 <= d["score"] <= 100
+    assert all(r["text_en"] and r["text_kn"] for r in d["reasons"])
+
+
+def test_phone_app_falls_back_without_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    main = _load_app_api(tmp_path, monkeypatch)
+    app = TestClient(main.app)
+    assert app.get("/health").json()["scorer"] == "fallback"
+    d = app.post("/check-payment", json={"payee": "x", "amount": 40000,
+                                         "screen_sharing": True, "new_device": True}).json()
+    assert d["decision"] == "hold" and d["reasons"][0] == "screen_share"
