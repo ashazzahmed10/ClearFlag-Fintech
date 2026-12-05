@@ -1,0 +1,89 @@
+"""The API runs on the files the pipeline writes and answers the app and dashboard."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from mock_data import make_mock
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def client(tmp_path_factory):
+    from fastapi.testclient import TestClient
+
+    from clearflag.api import create_app
+
+    tmp = tmp_path_factory.mktemp("api")
+    data = make_mock(str(tmp / "d5"))
+    out = tmp / "out"
+    for script, extra in [("02_build_features.py", ["--data", data]),
+                          ("04_train_model.py", ["--features", str(out), "--max-rounds", "50"]),
+                          ("05_explain.py", ["--features", str(out), "--model", str(out)]),
+                          ("06_export_demo.py", ["--features", str(out), "--data", data])]:
+        res = subprocess.run([sys.executable, str(REPO / "scripts" / script), *extra,
+                              "--out", str(out)], capture_output=True, text=True)
+        assert res.returncode == 0, script + res.stdout[-2000:] + res.stderr[-2000:]
+    assert (out / "demo_features.parquet").exists() and (out / "banks.json").exists()
+    return TestClient(create_app(str(out)))
+
+
+def test_health(client):
+    d = client.get("/api/health").json()
+    assert d["ok"] and d["n_clues"] > 10 and d["stored_payments"] > 0
+    assert d["live_demo_payments"] > 0 and d["default_base_txn_id"]
+
+
+def test_score_returns_risk_action_reasons(client):
+    d = client.post("/api/score", json={"amount": 5000, "lang": "en"}).json()
+    assert 0 <= d["risk"] <= 100 and d["action"] in ("allow", "verify", "hold")
+    assert d["full_clues"] is True
+    for r in d["reasons"]:
+        assert r["text_en"] and r["text_kn"] and r["text"] == r["text_en"]
+
+
+def test_scam_switches_show_coaching_reasons_in_kannada(client):
+    d = client.post("/api/score", json={"on_call": True, "screen_share": True,
+                                        "first_time_payee": True, "lang": "kn"}).json()
+    assert d["lang"] == "kn"
+    for r in d["reasons"]:
+        assert r["text"] == r["text_kn"]
+
+
+def test_language_follows_customer_preference_by_default(client):
+    d = client.get("/api/health").json()
+    base = client.get(f"/api/payments/{d['default_base_txn_id']}").json()
+    s = client.post("/api/score", json={}).json()
+    assert s["lang"] == base["lang"]
+
+
+def test_stored_payment_roundtrip(client):
+    q = client.get("/api/payments", params={"action": "hold", "limit": 5}).json()
+    assert q["total"] >= 1 and all(p["action"] == "hold" for p in q["items"])
+    tid = q["items"][0]["txn_id"]
+    one = client.get(f"/api/payments/{tid}").json()
+    assert one["txn_id"] == tid and one["risk"] >= 75 and one["bank_name"]
+    rescored = client.post("/api/score", json={"base_txn_id": tid}).json()
+    assert rescored["base_txn_id"] == tid and rescored["full_clues"]
+    assert rescored["risk"] == one["risk"]  # same payment, same model -> same answer
+
+
+def test_unknown_payment_is_404(client):
+    assert client.get("/api/payments/NOPE").status_code == 404
+    assert client.post("/api/score", json={"base_txn_id": "NOPE"}).status_code == 404
+
+
+def test_summary_and_examples(client):
+    s = client.get("/api/summary").json()
+    assert s["n_payments"] >= s["actions"]["hold"] + s["actions"]["verify"]
+    assert s["banks"]
+    e = client.get("/api/examples").json()
+    assert set(e) == {"hold", "verify", "allow"}
+
+
+def test_demo_page(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "ClearFlag" in r.text
