@@ -279,6 +279,9 @@ def create_app(model_dir=None):
             base, base_id = scorer.base_row(req.base_txn_id)
         except KeyError:
             raise HTTPException(404, f"unknown payment {req.base_txn_id}")
+        scored = scorer.scored_signals()
+        req = req.model_copy(update={k: None for k in ("unknown_caller", "sms_link")
+                                     if k not in scored})   # same rule as /api/health
         row = apply_changes(base, req)
         lang = pick_lang(req.lang, base.get("preferred_language"))
         out = scorer.score_row(row, lang)

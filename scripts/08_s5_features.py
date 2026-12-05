@@ -236,6 +236,9 @@ def main():
     print(f"\nJoin key: {key}")
     # --inspect shows the snapshot tier as an upper bound; the model only gets it on request
     snap = args.snapshot_tier or args.inspect
+    if args.snapshot_tier and not args.inspect:
+        print("\nWARNING: --snapshot-tier uses FRI tiers that may have been set AFTER the\n"
+              "payment. Use it only to compare, never for the demo or leaderboard model.\n")
     if key is None or not s5.build_events(con, found, key, snapshot_tier=snap):
         print("Could not find a customer/account id and a time column in the S5 calls or\n"
               "messages. Send this log so the column names in src/clearflag/s5.py can be fixed.")
