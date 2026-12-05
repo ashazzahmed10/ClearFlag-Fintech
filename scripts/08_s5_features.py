@@ -23,6 +23,7 @@ transaction id are never used (they would tell the model the answer).
 
 import argparse
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -218,10 +219,10 @@ def main():
 
     work = args.work_dir or ("/tmp/clearflag_s5" if os.path.isdir("/kaggle") else args.out)
     os.makedirs(work, exist_ok=True)
-    db_path = os.path.join(work, "s5.duckdb")
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    con = connect(db_path, temp_dir=os.path.join(work, "duckdb_tmp"))
+    # one file per run, so two runs never delete each other's work
+    db_path = os.path.join(work, f"s5_{os.getpid()}.duckdb")
+    tmp_dir = os.path.join(work, f"duckdb_tmp_{os.getpid()}")
+    con = connect(db_path, temp_dir=tmp_dir)
 
     print("\nD5 tables:")
     available = register_tables(con, base, names={"txn", "fraud", "accounts", "accounts_after"})
@@ -248,6 +249,7 @@ def main():
               "(and 07_write_submission.py).")
     con.close()
     os.remove(db_path)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min.")
 
 

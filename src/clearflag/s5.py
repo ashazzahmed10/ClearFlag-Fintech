@@ -173,9 +173,14 @@ def warnings(found):
     if calls and "tier" not in calls["roles"]:
         if not nums or "tier" not in nums["roles"]:
             out.append("no FRI tier found: risky-call clues will be 0")
+        elif "number" not in calls["roles"] or "number" not in nums["roles"]:
+            out.append("cannot link calls to the numbers table: risky-call clues will be 0")
         elif "tier_since" not in nums["roles"]:
             out.append("FRI tier has no 'flagged since' date: risky clues are OFF for the "
                        "model (hindsight risk); --snapshot-tier turns them on")
+    if calls and "tier" in calls["roles"]:
+        out.append("FRI tier is on the call rows with no date: risky clues are OFF for the "
+                   "model unless --snapshot-tier")
     if calls and "number" not in calls["roles"] and "known" not in calls["roles"]:
         out.append("no caller number: unknown-caller clues will be 0")
     if msgs and "link" not in msgs["roles"]:
@@ -208,15 +213,19 @@ def build_events(con, found, key, snapshot_tier=False):
     parts = []
     for kind in ("calls", "messages"):
         f = found.get(kind)
-        if not f or key not in f["roles"] or "ts" not in f["roles"]:
+        if not f:
+            continue
+        if key not in f["roles"] or "ts" not in f["roles"]:
+            print(f"  WARNING: {kind} skipped: no {key} id or no time column "
+                  f"(matched {f['roles']}). Its clues will be 0.")
             continue
         r = f["roles"]
         num = f"CAST(e.\"{r['number']}\" AS VARCHAR)" if "number" in r else "NULL"
         # tier: on the event itself, else from the numbers table (only if it was
         # already flagged before the event when the table says since when)
         if "tier" in r:
-            # a tier written on the call itself is what was known at call time
-            risky = _risky_sql(f'e."{r["tier"]}"')
+            # a tier on the call row may also be as of the data cut: same rule
+            risky = _risky_sql(f'e."{r["tier"]}"') if snapshot_tier else "FALSE"
             join = ""
         elif nums and "number" in r and "number" in nums["roles"] and "tier" in nums["roles"]:
             nr = nums["roles"]
@@ -306,7 +315,8 @@ def compute_features(con, pay_sql, out="s5_feat"):
         sel.append(f"COALESCE({a}.n, 0) - COALESCE({b}.n, 0) AS n24_{kind}")
         if kind == "call":
             # an ongoing call's final length is not known yet: cap at time elapsed
-            sel.append(f"least({a}.dur, date_diff('second', {a}.ts, p.ts)) AS last_dur")
+            sel.append(f"CASE WHEN {a}.dur IS NULL THEN NULL "
+                       f"ELSE least({a}.dur, date_diff('second', {a}.ts, p.ts)) END AS last_dur")
             sel.append(f"CASE WHEN {a}.ts IS NULL THEN 0 WHEN {a}.dur IS NULL THEN NULL "
                        f"WHEN {a}.ts + to_seconds(CAST({a}.dur AS BIGINT)) > p.ts THEN 1 "
                        "ELSE 0 END AS ongoing")

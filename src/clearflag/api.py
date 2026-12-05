@@ -171,11 +171,10 @@ class Scorer:
 
 # ------------------------------------------------------------------ app → features
 # the clues each S5 app switch sets in apply_changes
+# a switch counts as scored only if the model uses its main clue (not just a side count)
 S5_SWITCH_FEATURES = {
-    "unknown_caller": {"s5_new_caller_30m", "s5_mins_since_new_caller", "s5_mins_since_call",
-                       "s5_calls_24h", "s5_last_call_secs"},
-    "sms_link": {"s5_sms_link_60m", "s5_mins_since_sms_link", "s5_sms_links_24h",
-                 "s5_sms_24h"},
+    "unknown_caller": {"s5_new_caller_30m", "s5_mins_since_new_caller"},
+    "sms_link": {"s5_sms_link_60m", "s5_mins_since_sms_link"},
 }
 
 

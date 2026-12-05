@@ -164,3 +164,5 @@ def test_s5_switches_scored_only_when_model_has_them(client):
     assert row["s5_new_caller_30m"] == 1 and row["s5_sms_link_60m"] == 1
     fake = SimpleNamespace(cols=["amount", "s5_new_caller_30m", "s5_sms_link_60m"])
     assert type(scorer).scored_signals(fake) == ["unknown_caller", "sms_link"]
+    side_only = SimpleNamespace(cols=["amount", "s5_calls_24h", "s5_sms_24h"])
+    assert type(scorer).scored_signals(side_only) == []
