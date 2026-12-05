@@ -229,18 +229,22 @@ def build_events(con, found, key, snapshot_tier=False):
             join = ""
         elif nums and "number" in r and "number" in nums["roles"] and "tier" in nums["roles"]:
             nr = nums["roles"]
-            risky = _risky_sql(f'n."{nr["tier"]}"')
-            if "tier_since" in nr:
-                # flagged strictly before the call; no date on a row -> not risky
-                risky = (f"({risky} AND TRY_CAST(n.\"{nr['tier_since']}\" AS TIMESTAMP) < "
-                         f"CAST(e.\"{r['ts']}\" AS TIMESTAMP))")
-            elif not snapshot_tier:
-                risky = "FALSE"
+            # a number may have several rows (tier history): keep only its risky rows,
+            # and with a date, the first time it was flagged risky
+            tier_col = f'"{nr["tier"]}"'
+            since = (f"min(TRY_CAST(\"{nr['tier_since']}\" AS TIMESTAMP))"
+                     if "tier_since" in nr else "CAST(NULL AS TIMESTAMP)")
             join = (f"LEFT JOIN (SELECT CAST(\"{nr['number']}\" AS VARCHAR) AS num, "
-                    f"any_value(\"{nr['tier']}\") AS \"{nr['tier']}\""
-                    + (f", min(\"{nr['tier_since']}\") AS \"{nr['tier_since']}\""
-                       if "tier_since" in nr else "")
-                    + f" FROM s5_numbers GROUP BY 1) n ON n.num = {num}")
+                    f"{since} AS since FROM s5_numbers "
+                    f"WHERE {_risky_sql(tier_col)} GROUP BY 1) n "
+                    f"ON n.num = {num}")
+            if "tier_since" in nr:
+                # flagged strictly before the call; no date -> not risky
+                risky = f"(n.since < CAST(e.\"{r['ts']}\" AS TIMESTAMP))"
+            elif snapshot_tier:
+                risky = "(n.num IS NOT NULL)"
+            else:
+                risky = "FALSE"
         else:
             risky, join = "FALSE", ""
         dur = (f"TRY_CAST(e.\"{r['duration']}\" AS DOUBLE)"

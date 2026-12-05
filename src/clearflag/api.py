@@ -142,8 +142,12 @@ class Scorer:
 
     def scored_signals(self):
         """App switches that change the model's score (S5 ones only if trained with S5)."""
-        cols = set(self.cols)
-        return [k for k, feats in S5_SWITCH_FEATURES.items() if cols & feats]
+        used = set(self.cols)
+        booster = getattr(self, "booster", None)
+        if booster is not None:   # only clues the trees actually split on
+            used = {n for n, k in zip(booster.feature_name(),
+                                      booster.feature_importance("split")) if k > 0}
+        return [k for k, feats in S5_SWITCH_FEATURES.items() if used & feats]
 
     # ---------------------------------------------------------- live scoring
     def score_row(self, row, lang="en"):

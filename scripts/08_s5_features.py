@@ -42,7 +42,11 @@ def section(title):
 def account_map_sql(available):
     parts = [f"SELECT account_id, customer_id FROM {t}" for t in ("accounts", "accounts_after")
              if t in available]
-    return " UNION ".join(parts) if parts else None
+    if not parts:
+        return None
+    # one customer per account, so no payment is ever duplicated by the join
+    return (f"SELECT account_id, min(customer_id) AS customer_id "
+            f"FROM ({' UNION '.join(parts)}) GROUP BY account_id")
 
 
 def pick_key(found, available):
@@ -172,7 +176,7 @@ def add_to_feature_files(con, features_dir, key, available):
         old = [c for c in have if c.startswith("s5_")]   # rerun: replace old clues
         s5.compute_features(con, pay_sql_for(src, key, available))
         excl = f" EXCLUDE ({', '.join(old)})" if old else ""
-        tmp = path + ".tmp"
+        tmp = f"{path}.{os.getpid()}.tmp"
         con.execute(f"""
             COPY (SELECT f.*{excl}, {', '.join('s.' + c for c in s5.S5_COLUMNS)}
                   FROM {src} f LEFT JOIN s5_feat s USING (txn_id))
