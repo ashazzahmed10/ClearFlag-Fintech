@@ -36,6 +36,10 @@ COLUMN_GUESSES = {
     "customer": (["customer_id", "cust_id", "victim_customer_id", "customer_ref"], ["customer"]),
     "account": (["account_id", "acct_id"], ["account"]),
     "txn": (["txn_id", "linked_txn_id", "transaction_id"], ["txn"]),
+    # before ts, so a 'flagged_ts' column is read as the flag date, not the event time
+    "tier_since": (["fri_tier_date", "tier_date", "flagged_ts", "flag_date", "listed_ts",
+                    "first_flagged_ts", "tier_since", "fri_since", "fri_updated_ts"],
+                   ["flag", "listed"]),
     "ts": (["call_ts", "start_ts", "call_start_ts", "msg_ts", "sms_ts", "sent_ts",
             "received_ts", "event_ts", "ts", "timestamp", "datetime"], ["_ts", "time"]),
     "number": (["caller_number", "from_number", "caller_id", "sender", "sender_id",
@@ -44,9 +48,6 @@ COLUMN_GUESSES = {
                ["caller", "sender", "msisdn", "phone", "number"]),
     "tier": (["fri_tier", "fri", "fri_risk_tier", "risk_tier", "tier", "risk_level"],
              ["fri", "tier"]),
-    "tier_since": (["fri_tier_date", "tier_date", "flagged_ts", "flag_date", "listed_ts",
-                    "first_flagged_ts", "tier_since", "fri_since", "fri_updated_ts"],
-                   ["flag", "listed"]),
     "duration": (["duration_sec", "duration_s", "duration_secs", "call_duration_sec",
                   "call_duration", "duration"], ["duration"]),
     "known": (["is_known_contact", "in_contacts", "known_contact", "is_contact",
@@ -159,7 +160,27 @@ def register(con, s5_dir, verbose=True):
             roles.pop("account", None)
         con.execute(f"CREATE OR REPLACE VIEW s5_{kind} AS SELECT * FROM {expr}")
         found[kind] = {"table": name, "columns": cols, "roles": roles}
+    if verbose:
+        for w in warnings(found):
+            print(f"  WARNING: {w}")
     return found
+
+
+def warnings(found):
+    """Things that silently switch clues off, so they are visible in the log."""
+    out = []
+    calls, msgs, nums = found.get("calls"), found.get("messages"), found.get("numbers")
+    if calls and "tier" not in calls["roles"]:
+        if not nums or "tier" not in nums["roles"]:
+            out.append("no FRI tier found: risky-call clues will be 0")
+        elif "tier_since" not in nums["roles"]:
+            out.append("FRI tier has no 'flagged since' date: risky clues are OFF for the "
+                       "model (hindsight risk); --snapshot-tier turns them on")
+    if calls and "number" not in calls["roles"] and "known" not in calls["roles"]:
+        out.append("no caller number: unknown-caller clues will be 0")
+    if msgs and "link" not in msgs["roles"]:
+        out.append("no link column in messages: SMS-link clues will be 0")
+    return out
 
 
 # ------------------------------------------------------------------ events
@@ -175,9 +196,14 @@ def _flag_sql(col):
     return f"({t} IN ('true', '1', 'yes', 'y', 't'))"
 
 
-def build_events(con, found, key):
+def build_events(con, found, key, snapshot_tier=False):
     """One table s5_ev(cust, ts, kind, dur): every call and SMS as an event.
-    key = 'customer' or 'account', whichever S5 and the payments share."""
+    key = 'customer' or 'account', whichever S5 and the payments share.
+
+    "Risky" needs to know the number was flagged BEFORE the event. If S5 only gives
+    the tier as of the data cut (no date), it may include hindsight (numbers flagged
+    because of these very scams), so risky clues stay off unless snapshot_tier=True
+    (used by --inspect to show an upper bound, never for the model by default)."""
     nums = found.get("numbers")
     parts = []
     for kind in ("calls", "messages"):
@@ -189,15 +215,18 @@ def build_events(con, found, key):
         # tier: on the event itself, else from the numbers table (only if it was
         # already flagged before the event when the table says since when)
         if "tier" in r:
+            # a tier written on the call itself is what was known at call time
             risky = _risky_sql(f'e."{r["tier"]}"')
             join = ""
         elif nums and "number" in r and "number" in nums["roles"] and "tier" in nums["roles"]:
             nr = nums["roles"]
             risky = _risky_sql(f'n."{nr["tier"]}"')
             if "tier_since" in nr:
-                risky = (f"({risky} AND (n.\"{nr['tier_since']}\" IS NULL OR "
-                         f"CAST(n.\"{nr['tier_since']}\" AS TIMESTAMP) < "
-                         f"CAST(e.\"{r['ts']}\" AS TIMESTAMP)))")
+                # flagged strictly before the call; no date on a row -> not risky
+                risky = (f"({risky} AND TRY_CAST(n.\"{nr['tier_since']}\" AS TIMESTAMP) < "
+                         f"CAST(e.\"{r['ts']}\" AS TIMESTAMP))")
+            elif not snapshot_tier:
+                risky = "FALSE"
             join = (f"LEFT JOIN (SELECT CAST(\"{nr['number']}\" AS VARCHAR) AS num, "
                     f"any_value(\"{nr['tier']}\") AS \"{nr['tier']}\""
                     + (f", min(\"{nr['tier_since']}\") AS \"{nr['tier_since']}\""
@@ -212,9 +241,9 @@ def build_events(con, found, key):
             link = "FALSE"
         else:
             known = None
-            if "clicked" in r:
-                link = _flag_sql(f'e."{r["clicked"]}"')
-            elif "link" in r:
+            # the message had a link (known when it arrives). A "clicked" flag is not
+            # used: it has no time, so the click may have come after the payment.
+            if "link" in r:
                 lc = f'e."{r["link"]}"'
                 link = (f"({_flag_sql(lc)} OR (CAST({lc} AS VARCHAR) LIKE '%.%' "
                         f"AND CAST({lc} AS VARCHAR) NOT IN ('0', '1')))")
@@ -264,8 +293,10 @@ def compute_features(con, pay_sql, out="s5_feat"):
     for kind in ("call", "risky_call", "new_caller", "sms", "sms_link", "risky_sms"):
         con.execute(f"""
             CREATE OR REPLACE TABLE s5_k_{kind} AS
-            SELECT cust, ts, dur, row_number() OVER (PARTITION BY cust ORDER BY ts) AS n
-            FROM s5_ev WHERE kind = '{kind}'
+            SELECT cust, ts, max(dur) AS dur, max(n) AS n FROM (
+                SELECT cust, ts, dur, count(*) OVER (PARTITION BY cust ORDER BY ts
+                    RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n
+                FROM s5_ev WHERE kind = '{kind}') GROUP BY cust, ts
         """)
         a, b = f"a_{kind}", f"b_{kind}"
         # last event strictly before the payment, and the last one before ts - 24h
@@ -274,7 +305,8 @@ def compute_features(con, pay_sql, out="s5_feat"):
         sel.append(f"date_diff('second', {a}.ts, p.ts) / 60.0 AS m_{kind}")
         sel.append(f"COALESCE({a}.n, 0) - COALESCE({b}.n, 0) AS n24_{kind}")
         if kind == "call":
-            sel.append(f"{a}.dur AS last_dur")
+            # an ongoing call's final length is not known yet: cap at time elapsed
+            sel.append(f"least({a}.dur, date_diff('second', {a}.ts, p.ts)) AS last_dur")
             sel.append(f"CASE WHEN {a}.ts IS NULL THEN 0 WHEN {a}.dur IS NULL THEN NULL "
                        f"WHEN {a}.ts + to_seconds(CAST({a}.dur AS BIGINT)) > p.ts THEN 1 "
                        "ELSE 0 END AS ongoing")

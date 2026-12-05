@@ -218,12 +218,13 @@ def built_s5(mock_root, built, tmp_path_factory):
 def test_s5_clues_use_only_the_past(built_s5):
     k4 = known(built_s5, "K4")
     assert k4["s5_risky_call_30m"] == 1 and k4["s5_mins_since_risky_call"] == 10
-    assert k4["s5_call_ongoing"] == 1 and k4["s5_last_call_secs"] == 900
+    # still on the call: only the 600 s so far are known, not its final 900 s
+    assert k4["s5_call_ongoing"] == 1 and k4["s5_last_call_secs"] == 600
     # +91900000BAD had never called before 08:50 -> unknown caller; 09:00:00 is too late
     assert k4["s5_new_caller_30m"] == 1 and k4["s5_mins_since_new_caller"] == 10
     assert k4["s5_calls_24h"] == 1
     assert k4["s5_sms_link_60m"] == 1 and k4["s5_mins_since_sms_link"] == 30
-    assert k4["s5_risky_sms_24h"] == 1
+    assert k4["s5_risky_sms_24h"] == 0   # sender flagged only after the SMS
     k1 = known(built_s5, "K1")   # 2025-01-10: only the old call from a saved number
     assert k1["s5_risky_call_30m"] == 0 and k1["s5_calls_24h"] == 0
     assert k1["s5_mins_since_call"] > 60 * 24 * 30

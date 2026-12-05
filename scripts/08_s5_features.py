@@ -154,6 +154,9 @@ def inspect(con, s5_dir, found, available, key):
           f"({time.time() - t0:.0f}s)\n  lift = how many times more likely fraud is than "
           "for an average transfer\n")
     s5.lift_table(con, "s5_lift")
+    print("\n  Note: 'risky-number' rows here use the FRI tier even if S5 gives no date for\n"
+          "  when a number was flagged, so they may be too good (hindsight). Without a date,\n"
+          "  the feature build leaves risky clues off unless you pass --snapshot-tier.")
 
 
 def add_to_feature_files(con, features_dir, key, available):
@@ -192,6 +195,9 @@ def main():
     p.add_argument("--features", default="outputs", help="folder with features_*.parquet")
     p.add_argument("--out", default="outputs", help="where the log goes")
     p.add_argument("--inspect", action="store_true", help="look at S5 only, change nothing")
+    p.add_argument("--snapshot-tier", action="store_true",
+                   help="use the FRI tier even without a 'flagged since' date (may include "
+                        "hindsight; only to compare)")
     p.add_argument("--work-dir", default=None)
     args = p.parse_args()
 
@@ -223,7 +229,9 @@ def main():
     found = s5.register(con, s5_dir)
     key = pick_key(found, available)
     print(f"\nJoin key: {key}")
-    if key is None or not s5.build_events(con, found, key):
+    # --inspect shows the snapshot tier as an upper bound; the model only gets it on request
+    snap = args.snapshot_tier or args.inspect
+    if key is None or not s5.build_events(con, found, key, snapshot_tier=snap):
         print("Could not find a customer/account id and a time column in the S5 calls or\n"
               "messages. Send this log so the column names in src/clearflag/s5.py can be fixed.")
         sys.exit(1)

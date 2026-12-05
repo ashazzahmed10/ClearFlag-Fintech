@@ -142,12 +142,8 @@ class Scorer:
 
     def scored_signals(self):
         """App switches that change the model's score (S5 ones only if trained with S5)."""
-        out = []
-        if "s5_new_caller_30m" in self.cols or "s5_mins_since_new_caller" in self.cols:
-            out.append("unknown_caller")
-        if "s5_sms_link_60m" in self.cols or "s5_mins_since_sms_link" in self.cols:
-            out.append("sms_link")
-        return out
+        cols = set(self.cols)
+        return [k for k, feats in S5_SWITCH_FEATURES.items() if cols & feats]
 
     # ---------------------------------------------------------- live scoring
     def score_row(self, row, lang="en"):
@@ -174,6 +170,15 @@ class Scorer:
 
 
 # ------------------------------------------------------------------ app → features
+# the clues each S5 app switch sets in apply_changes
+S5_SWITCH_FEATURES = {
+    "unknown_caller": {"s5_new_caller_30m", "s5_mins_since_new_caller", "s5_mins_since_call",
+                       "s5_calls_24h", "s5_last_call_secs"},
+    "sms_link": {"s5_sms_link_60m", "s5_mins_since_sms_link", "s5_sms_links_24h",
+                 "s5_sms_24h"},
+}
+
+
 def apply_changes(row, req):
     """Turn the app's simple switches into the model's clues."""
     row = dict(row)

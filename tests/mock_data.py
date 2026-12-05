@@ -263,8 +263,12 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
         TO '{os.path.join(s5, "sms_messages.parquet")}' (FORMAT PARQUET)
     """)
     con.execute(f"""
-        COPY (SELECT * FROM (VALUES ('+91900000BAD', 'High'), ('+91900000MOM', 'Low'),
-                                    ('VK-KYCUPD', 'Very High')) t(phone_number, fri_tier))
+        COPY (SELECT * FROM (VALUES
+                ('+91900000BAD', 'High', TIMESTAMP '2025-01-01 00:00:00'),
+                ('+91900000MOM', 'Low', NULL),
+                -- flagged only after its SMS: must NOT make that SMS risky
+                ('VK-KYCUPD', 'Very High', TIMESTAMP '2025-01-12 09:30:00'))
+                t(phone_number, fri_tier, fri_flagged_ts))
         TO '{os.path.join(s5, "phone_numbers.parquet")}' (FORMAT PARQUET)
     """)
     con.close()
