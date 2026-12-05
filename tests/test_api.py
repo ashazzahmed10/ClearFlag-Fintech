@@ -136,3 +136,15 @@ def test_submission_script_writes_portal_format(client, tmp_path):
     assert lines[0] == "txn_id,score" and len(lines) > 1
     ids = [ln.split(",")[0] for ln in lines[1:]]
     assert len(ids) == len(set(ids))
+
+
+def test_preview_signals_are_shown_but_not_scored(client, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    app = TestClient(_load_app_api(client.app.state.scorer.folder, monkeypatch).app)
+    base = {"payee": "x", "amount": 8000, "on_call": True}
+    a = app.post("/check-payment", json=base).json()
+    b = app.post("/check-payment", json=dict(base, unknown_caller=True, sms_link=True,
+                                            scam_app_recent=True)).json()
+    assert b["unknown_caller"] and b["scam_app_recent"]
+    assert (a["score"], a["decision"]) == (b["score"], b["decision"])

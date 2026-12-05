@@ -26,6 +26,10 @@ class Payment(BaseModel):
     new_payee_in_session: bool = False
     first_time_payee: bool = False
     at_night: bool = False
+    # preview signals: shown to the customer and bank, NOT used in the score yet
+    unknown_caller: bool = False    # call from an unknown / risky number just before paying (S5 data, next)
+    sms_link: bool = False          # opened a link from an SMS just before paying (S5 data, next)
+    scam_app_recent: bool = False   # Telegram / Reddit etc. opened recently (needs phone permission, future)
 
 class Review(BaseModel):
     decision: Literal['approved','rejected']
