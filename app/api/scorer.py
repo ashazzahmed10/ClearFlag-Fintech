@@ -21,12 +21,14 @@ MODEL_DIR = Path(os.environ.get("CLEARFLAG_MODEL_DIR", REPO / "outputs"))
 
 _scorer = None
 MODE = "fallback"
+SCORED = []   # preview switches the loaded model actually scores
 try:
     if (MODEL_DIR / "model.txt").exists():
         from clearflag.api import Scorer, apply_changes
 
         _scorer = Scorer(MODEL_DIR)
         MODE = "model"
+        SCORED = _scorer.scored_signals()
         print(f"ClearFlag: real model loaded from {MODEL_DIR}")
     else:
         print(f"ClearFlag: no model.txt in {MODEL_DIR}, using the simple points scorer")
@@ -42,7 +44,10 @@ def _model_score(payment):
         amount=payment.amount, on_call=payment.on_call, screen_share=payment.screen_sharing,
         new_device=payment.new_device, otp_login=payment.otp_login,
         new_payee_added=payment.new_payee_in_session,
-        first_time_payee=payment.first_time_payee, features=features)
+        first_time_payee=payment.first_time_payee,
+        # S5 switches only change the score when the model was trained with S5 clues
+        unknown_caller=payment.unknown_caller and "unknown_caller" in SCORED,
+        sms_link=payment.sms_link and "sms_link" in SCORED, features=features)
     base, _ = _scorer.base_row()
     out = _scorer.score_row(apply_changes(base, req), "en")
     reasons = [{"code": r["code"], "text_en": r["text_en"], "text_kn": r["text_kn"]}

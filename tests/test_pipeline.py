@@ -196,3 +196,54 @@ def test_train_model_runs(built, tmp_path):
     assert len(sub) - 1 == n_eval
     log = (out / "train_model_log.txt").read_text()
     assert "rules baseline AP" in log and "model, no app clues" in log
+
+
+# ------------------------------------------------------------------ S5 calls and SMS
+@pytest.fixture(scope="module")
+def built_s5(mock_root, built, tmp_path_factory):
+    import shutil
+
+    out = tmp_path_factory.mktemp("out_s5")
+    for f in ("features_train.parquet", "features_eval.parquet"):
+        shutil.copy(built / f, out / f)
+    for extra in (["--inspect"], []):
+        res = subprocess.run(
+            [sys.executable, str(REPO / "scripts/08_s5_features.py"), "--data", mock_root,
+             "--features", str(out), "--out", str(out), *extra],
+            capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
+    return out
+
+
+def test_s5_clues_use_only_the_past(built_s5):
+    k4 = known(built_s5, "K4")
+    assert k4["s5_risky_call_30m"] == 1 and k4["s5_mins_since_risky_call"] == 10
+    # still on the call: only the 600 s so far are known, not its final 900 s
+    assert k4["s5_call_ongoing"] == 1 and k4["s5_last_call_secs"] == 600
+    # +91900000BAD had never called before 08:50 -> unknown caller; 09:00:00 is too late
+    assert k4["s5_new_caller_30m"] == 1 and k4["s5_mins_since_new_caller"] == 10
+    assert k4["s5_calls_24h"] == 1
+    assert k4["s5_sms_link_60m"] == 1 and k4["s5_mins_since_sms_link"] == 30
+    assert k4["s5_risky_sms_24h"] == 0   # sender flagged only after the SMS
+    k1 = known(built_s5, "K1")   # 2025-01-10: only the old call from a saved number
+    assert k1["s5_risky_call_30m"] == 0 and k1["s5_calls_24h"] == 0
+    assert k1["s5_mins_since_call"] > 60 * 24 * 30
+
+
+def test_s5_rerun_replaces_columns(mock_root, built_s5):
+    res = subprocess.run(
+        [sys.executable, str(REPO / "scripts/08_s5_features.py"), "--data", mock_root,
+         "--features", str(built_s5), "--out", str(built_s5)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+    cols = rows(built_s5 / "features_train.parquet", "DESCRIBE SELECT * FROM f")
+    names = [c["column_name"] for c in cols]
+    assert len(names) == len(set(names)) and "s5_risky_call_30m" in names
+
+
+def test_train_reports_s5_gain(built_s5):
+    res = subprocess.run(
+        [sys.executable, str(REPO / "scripts/04_train_model.py"), "--features", str(built_s5),
+         "--out", str(built_s5), "--max-rounds", "30", "--no-eval"],
+        capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
+    assert "WITHOUT S5" in res.stdout and "no S5 clues" in res.stdout
