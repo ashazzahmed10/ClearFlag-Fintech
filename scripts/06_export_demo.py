@@ -47,17 +47,20 @@ def main():
     out_path = os.path.join(args.out, "demo_features.parquet")
     con.execute(f"""
         COPY (
-          WITH pick AS (
-            SELECT txn_id FROM read_parquet('{explained}') WHERE action = 'hold'
+          WITH ex AS (SELECT CAST(txn_id AS VARCHAR) AS txn_id, action
+                      FROM read_parquet('{explained}')),
+          -- filter first, then sample (DuckDB samples the scan before a WHERE)
+          v AS (SELECT * FROM ex WHERE action = 'verify'),
+          a AS (SELECT * FROM ex WHERE action = 'allow'),
+          pick AS (
+            SELECT txn_id FROM ex WHERE action = 'hold'
             UNION ALL
-            (SELECT txn_id FROM read_parquet('{explained}') WHERE action = 'verify'
-             USING SAMPLE {n} ROWS (reservoir, 42))
+            (SELECT txn_id FROM v USING SAMPLE {n} ROWS (reservoir, 42))
             UNION ALL
-            (SELECT txn_id FROM read_parquet('{explained}') WHERE action = 'allow'
-             USING SAMPLE {n} ROWS (reservoir, 42))
+            (SELECT txn_id FROM a USING SAMPLE {n} ROWS (reservoir, 42))
           )
           SELECT {sel} FROM read_parquet('{eval_path}') f
-          WHERE CAST(f.txn_id AS VARCHAR) IN (SELECT CAST(txn_id AS VARCHAR) FROM pick)
+          WHERE CAST(f.txn_id AS VARCHAR) IN (SELECT txn_id FROM pick)
         ) TO '{out_path}' (FORMAT parquet)
     """)
     rows = con.execute(f"SELECT count(*) FROM read_parquet('{out_path}')").fetchone()[0]
