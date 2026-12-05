@@ -108,16 +108,26 @@ class Scorer:
         builds a new payment from scratch."""
         if self.demo.empty or self.payments.empty:
             return None
-        ok = self.payments[(self.payments["action"] == "allow")
-                           & self.payments.index.isin(self.demo.index)]
-        if "cp_type" in ok:
-            ind = ok[ok["cp_type"] == "individual"]
-            ok = ind if len(ind) else ok
-        if "sess_active_call" in ok and "sess_screen_share" in ok:
-            calm = ok[(ok["sess_active_call"] == 0) & (ok["sess_screen_share"] == 0)]
-            ok = calm if len(calm) else ok
+        ok = self.demo[self.demo.index.isin(
+            self.payments.index[self.payments["action"] == "allow"])]
+        # prefer an everyday UPI payment to someone the customer has paid before,
+        # with a known time of day and no call or screen share
+        for want in [("cp_type", "individual"), ("channel_std", "UPI"),
+                     ("first_time_payee", 0), ("sess_active_call", 0),
+                     ("sess_screen_share", 0)]:
+            col, val = want
+            if col in ok:
+                sub = ok[ok[col] == val]
+                ok = sub if len(sub) else ok
+        if "hour" in ok:
+            sub = ok[ok["hour"].notna()]
+            ok = sub if len(sub) else ok
+        if "has_session" in ok:
+            sub = ok[ok["has_session"] == 1]
+            ok = sub if len(sub) else ok
         if ok.empty:
             return None
+        ok = ok.assign(risk=self.payments.loc[ok.index, "risk"].values)
         return ok.sort_values("risk").iloc[len(ok) // 2]["txn_id"]
 
     def base_row(self, txn_id=None):
