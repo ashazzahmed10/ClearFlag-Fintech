@@ -121,3 +121,18 @@ def test_phone_app_falls_back_without_model(tmp_path, monkeypatch):
     d = app.post("/check-payment", json={"payee": "x", "amount": 40000,
                                          "screen_sharing": True, "new_device": True}).json()
     assert d["decision"] == "hold" and d["reasons"][0] == "screen_share"
+
+
+def test_submission_script_writes_portal_format(client, tmp_path):
+    import gzip
+
+    folder = str(client.app.state.scorer.folder)
+    res = subprocess.run([sys.executable, str(REPO / "scripts" / "07_write_submission.py"),
+                          "--features", folder, "--model", folder, "--out", str(tmp_path)],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-2000:]
+    with gzip.open(tmp_path / "submission_fraud_transactions.csv.gz", "rt") as f:
+        lines = f.read().splitlines()
+    assert lines[0] == "txn_id,score" and len(lines) > 1
+    ids = [ln.split(",")[0] for ln in lines[1:]]
+    assert len(ids) == len(set(ids))

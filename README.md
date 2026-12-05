@@ -146,7 +146,7 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 - [x] Rules baseline: AP 0.26 on Apr–Jun 2025 (`04_train_model.py`)
 - [x] LightGBM model: AP 0.56; riskiest 0.1% of payments hold 76% of frauds, top 1% hold 94% (`04_train_model.py`)
 - [x] Risk 0–100, allow/verify/hold and top-3 reasons in English and Kannada (`05_explain.py`). Kannada needs a native speaker's check
-- [ ] Leaderboard submission (`txn_id,score`)
+- [x] Leaderboard file (`07_write_submission.py`, `txn_id,score`, gzipped for the FIH portal)
 - [ ] S5 call and message features (call from a risky number just before paying)
 - [x] API + built-in demo page (`serve_api.py`)
 - [ ] Connect the customer app and bank dashboard (Musavir) to the API
