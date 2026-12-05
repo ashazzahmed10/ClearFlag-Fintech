@@ -64,6 +64,17 @@ def _ago_kn(x):
     return "ಇಂದು" if d <= 0 else ("1 ದಿನದ ಹಿಂದೆ" if d == 1 else f"{d} ದಿನಗಳ ಹಿಂದೆ")
 
 
+def _mins(x):
+    """'just now', '1 minute ago', '12 minutes ago'."""
+    m = int(round(x))
+    return "just now" if m < 1 else ("1 minute ago" if m == 1 else f"{m} minutes ago")
+
+
+def _mins_kn(x):
+    m = int(round(x))
+    return "ಈಗಷ್ಟೇ" if m < 1 else ("1 ನಿಮಿಷದ ಹಿಂದೆ" if m == 1 else f"{m} ನಿಮಿಷಗಳ ಹಿಂದೆ")
+
+
 # ------------------------------------------------------------------ reasons
 # code: (clues that feed it, when it is true, English text, Kannada text)
 REASONS = {
@@ -74,10 +85,35 @@ REASONS = {
         lambda r: "ನಿಮ್ಮ ಪರದೆಯನ್ನು ಈಗ ಬೇರೆಯವರೊಂದಿಗೆ ಹಂಚಿಕೊಳ್ಳಲಾಗುತ್ತಿದೆ",
     ),
     "ON_CALL": (
-        ["sess_active_call"],
-        lambda r: _num(r, "sess_active_call") == 1,
+        ["sess_active_call", "s5_call_ongoing"],
+        lambda r: _num(r, "sess_active_call") == 1 or _num(r, "s5_call_ongoing") == 1,
         lambda r: "You are on a phone call. Banks never ask you to pay during a call",
         lambda r: "ನೀವು ಫೋನ್ ಕರೆಯಲ್ಲಿದ್ದೀರಿ. ಬ್ಯಾಂಕ್ ಎಂದಿಗೂ ಕರೆಯ ವೇಳೆ ಹಣ ಕಳುಹಿಸಲು ಹೇಳುವುದಿಲ್ಲ",
+    ),
+    # S5 phone records (scripts/08_s5_features.py)
+    "RISKY_CALL": (
+        ["s5_risky_call_30m", "s5_mins_since_risky_call", "s5_risky_calls_24h"],
+        lambda r: _num(r, "s5_risky_call_30m") == 1,
+        lambda r: f"A number flagged for fraud called you {_mins(_num(r, 's5_mins_since_risky_call'))}",
+        lambda r: f"ವಂಚನೆಗಾಗಿ ಗುರುತಿಸಲಾದ ಸಂಖ್ಯೆಯಿಂದ {_mins_kn(_num(r, 's5_mins_since_risky_call'))} ನಿಮಗೆ ಕರೆ ಬಂದಿದೆ",
+    ),
+    "UNKNOWN_CALLER": (
+        ["s5_new_caller_30m", "s5_mins_since_new_caller", "s5_mins_since_call",
+         "s5_calls_24h", "s5_last_call_secs"],
+        lambda r: _num(r, "s5_new_caller_30m") == 1,
+        lambda r: (f"An unknown number called you {_mins(_num(r, 's5_mins_since_new_caller'))}. "
+                   "Scammers often call just before asking for money"),
+        lambda r: (f"{_mins_kn(_num(r, 's5_mins_since_new_caller'))} ಅಪರಿಚಿತ ಸಂಖ್ಯೆಯಿಂದ ಕರೆ ಬಂದಿದೆ. "
+                   "ವಂಚಕರು ಹಣ ಕೇಳುವ ಮೊದಲು ಹೆಚ್ಚಾಗಿ ಕರೆ ಮಾಡುತ್ತಾರೆ"),
+    ),
+    "SMS_LINK": (
+        ["s5_sms_link_60m", "s5_mins_since_sms_link", "s5_sms_links_24h", "s5_sms_24h",
+         "s5_risky_sms_24h"],
+        lambda r: _num(r, "s5_sms_link_60m") == 1,
+        lambda r: (f"You got an SMS with a link {_mins(_num(r, 's5_mins_since_sms_link'))}. "
+                   "Banks never ask you to pay through an SMS link"),
+        lambda r: (f"{_mins_kn(_num(r, 's5_mins_since_sms_link'))} ಲಿಂಕ್ ಇರುವ SMS ಬಂದಿದೆ. "
+                   "ಬ್ಯಾಂಕ್ ಎಂದಿಗೂ SMS ಲಿಂಕ್ ಮೂಲಕ ಹಣ ಕಳುಹಿಸಲು ಹೇಳುವುದಿಲ್ಲ"),
     ),
     "NEW_DEVICE": (
         ["sess_new_device", "days_since_device_bind", "last_bind_reason",
@@ -189,7 +225,8 @@ FEATURE_TO_REASON = {f: code for code, (feats, *_rest) in REASONS.items() for f 
 
 # Signs that someone is controlling or coaching the customer right now. When true and
 # pushing risk up, they are always shown first: they are what the customer can act on.
-PRIORITY = ("SCREEN_SHARE", "ON_CALL", "REPORTED_RECEIVER", "NEW_DEVICE", "OTP_LOGIN")
+PRIORITY = ("SCREEN_SHARE", "ON_CALL", "RISKY_CALL", "UNKNOWN_CALLER", "SMS_LINK",
+            "REPORTED_RECEIVER", "NEW_DEVICE", "OTP_LOGIN")
 
 
 def reasons_for(row, contrib, feature_names, k=3):

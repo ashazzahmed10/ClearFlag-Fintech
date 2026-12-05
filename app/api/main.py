@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from scorer import MODE, score_payment
+from scorer import MODE, SCORED, score_payment
 
 app = FastAPI(title='ClearFlag demo')
 app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
@@ -26,9 +26,10 @@ class Payment(BaseModel):
     new_payee_in_session: bool = False
     first_time_payee: bool = False
     at_night: bool = False
-    # preview signals: shown to the customer and bank, NOT used in the score yet
-    unknown_caller: bool = False    # call from an unknown / risky number just before paying (S5 data, next)
-    sms_link: bool = False          # opened a link from an SMS just before paying (S5 data, next)
+    # preview signals: shown to the customer and bank. unknown_caller and sms_link are
+    # scored when the loaded model was trained with S5 clues (see /health scored_signals)
+    unknown_caller: bool = False    # call from an unknown number just before paying (S5)
+    sms_link: bool = False          # SMS with a link just before paying (S5)
     scam_app_recent: bool = False   # Telegram / Reddit etc. opened recently (needs phone permission, future)
 
 class Review(BaseModel):
@@ -37,12 +38,12 @@ class Review(BaseModel):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'scorer': MODE}
+    return {'ok': True, 'scorer': MODE, 'scored_signals': SCORED}
 
 @app.post('/check-payment')
 def check_payment(payment: Payment):
     score, decision, reasons = score_payment(payment)
-    record = {**payment.model_dump(), 'txn_id': str(uuid4()), 'score': score, 'decision': decision, 'reasons': reasons, 'status': {'hold':'held','verify':'verification_required','allow':'allowed'}[decision], 'created_at': now(), 'note': ''}
+    record = {**payment.model_dump(), 'txn_id': str(uuid4()), 'score': score, 'decision': decision, 'reasons': reasons, 'status': {'hold':'held','verify':'verification_required','allow':'allowed'}[decision], 'created_at': now(), 'note': '', 'scored_signals': SCORED}
     with lock:
         payments[record['txn_id']] = record
     return record.copy()

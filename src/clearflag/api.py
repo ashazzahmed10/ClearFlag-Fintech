@@ -114,7 +114,7 @@ class Scorer:
         # with a known time of day and no call or screen share
         for want in [("cp_type", "individual"), ("channel_std", "UPI"),
                      ("first_time_payee", 0), ("sess_active_call", 0),
-                     ("sess_screen_share", 0)]:
+                     ("sess_screen_share", 0), ("s5_calls_24h", 0), ("s5_sms_links_24h", 0)]:
             col, val = want
             if col in ok:
                 sub = ok[ok[col] == val]
@@ -139,6 +139,15 @@ class Scorer:
         if tid in self.payments.index:   # only a few clues are stored for these
             return explain.row_dicts(self.payments.loc[[tid]])[0], tid
         raise KeyError(tid)
+
+    def scored_signals(self):
+        """App switches that change the model's score (S5 ones only if trained with S5)."""
+        out = []
+        if "s5_new_caller_30m" in self.cols or "s5_mins_since_new_caller" in self.cols:
+            out.append("unknown_caller")
+        if "s5_sms_link_60m" in self.cols or "s5_mins_since_sms_link" in self.cols:
+            out.append("sms_link")
+        return out
 
     # ---------------------------------------------------------- live scoring
     def score_row(self, row, lang="en"):
@@ -198,6 +207,15 @@ def apply_changes(row, req):
         if req.first_time_payee:
             row.update(n_prior_to_payee=0, days_since_first_to_payee=None,
                        n_to_payee_24h=0, sum_to_payee_24h=0, sum_to_payee_7d=0)
+    # S5 phone records: only meaningful when the model was trained with them
+    if getattr(req, "unknown_caller", None):
+        row.update(s5_new_caller_30m=1, s5_mins_since_new_caller=4.0,
+                   s5_mins_since_call=min(4.0, row.get("s5_mins_since_call") or 4.0),
+                   s5_calls_24h=(row.get("s5_calls_24h") or 0) + 1, s5_last_call_secs=180.0)
+    if getattr(req, "sms_link", None):
+        row.update(s5_sms_link_60m=1, s5_mins_since_sms_link=12.0,
+                   s5_sms_links_24h=(row.get("s5_sms_links_24h") or 0) + 1,
+                   s5_sms_24h=(row.get("s5_sms_24h") or 0) + 1)
     for k, v in (req.features or {}).items():
         row[k] = v
     return row
@@ -231,6 +249,10 @@ def create_app(model_dir=None):
         otp_login: Optional[bool] = Field(None, description="Logged in with OTP, not PIN")
         new_payee_added: Optional[bool] = Field(None, description="Payee added just now")
         first_time_payee: Optional[bool] = Field(None, description="Never paid them before")
+        unknown_caller: Optional[bool] = Field(
+            None, description="Unknown number called just before (S5; scored if the model has it)")
+        sms_link: Optional[bool] = Field(
+            None, description="SMS with a link just before (S5; scored if the model has it)")
         features: dict[str, Any] = Field(default_factory=dict,
                                          description="Advanced: set any clue directly")
         lang: Optional[str] = Field(None, description="'en' or 'kn'")
@@ -240,7 +262,8 @@ def create_app(model_dir=None):
         return {"ok": True, "model_dir": str(scorer.folder), "n_clues": len(scorer.cols),
                 "stored_payments": int(len(scorer.payments)),
                 "live_demo_payments": int(len(scorer.demo)),
-                "default_base_txn_id": scorer.default_base}
+                "default_base_txn_id": scorer.default_base,
+                "scored_signals": scorer.scored_signals()}
 
     @app.post("/api/score")
     def score(req: ScoreRequest):

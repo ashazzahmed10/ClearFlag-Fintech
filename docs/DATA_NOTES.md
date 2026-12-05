@@ -9,7 +9,7 @@ What we learned from exploring the D5 Lite Sample (run on 2026-12-04 with `scrip
 | D5 Lite sample | Development: same columns as D1 + D3 + D4 for 15% of customers |
 | D1 Core banking | Full-scale transactions and labels (`fraud_transactions_reported`) |
 | D3 Digital context | Device bindings, mobile number changes, app sessions, payee registry, negative registry |
-| S5 Scam artefacts | Calls, messages, phone numbers with FRI tier. Joins D1 by customer and txn (not used yet) |
+| S5 Scam artefacts | Calls, messages, phone numbers with FRI tier. Joins D1 by customer and txn. Clues in `08_s5_features.py` (customer + time only; the txn link is never used) |
 
 Not used: D2-A to D2-E (raw versions of D1 for a data-cleaning task), D4 (lending), and S0–S4, S6–S8 (a separate synthetic world that does not join D1). S7 (public RBI documents) is optional.
 
@@ -179,4 +179,5 @@ Only 64 frauds (1%) got no reason we could show.
 - Features use only rows with a timestamp strictly before the payment. Same-second payments do not see each other, and for Meridian (date only) the same day is excluded.
 - Snapshot fields (account status, lien amount, KYC risk rating, S5 FRI tier and complaint counts) are as of the data cut and are not used for earlier payments.
 - `report_date` is a label field, never a feature.
+- S5 clues use only calls and SMS strictly before the payment, and are empty for date-only (Meridian) payments. The S5-to-txn link is never a clue, since it marks the scam payment itself. The FRI tier is used only through numbers that called before the payment; if S5 gives no date for when a number was tiered, the tier may include later knowledge, so compare 04's AP with and without S5.
 - Session `events_count` covers the whole session, including after the payment. It was the 3rd most used clue (6.8%) in the first model, so it is now excluded from the model (`model.NOT_FEATURES`).

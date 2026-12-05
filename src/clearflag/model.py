@@ -61,11 +61,18 @@ def load(path):
     return df
 
 
-def feature_columns(df, drop_session=False):
+def feature_columns(df, drop_session=False, drop_s5=False):
     cols = [c for c in df.columns if c not in NOT_FEATURES]
     if drop_session:
         cols = [c for c in cols if c not in SESSION_FEATURES]
+    if drop_s5:
+        cols = [c for c in cols if not is_s5(c)]
     return cols
+
+
+def is_s5(col):
+    """S5 scam-call / SMS clues (added by scripts/08_s5_features.py)."""
+    return col.startswith("s5_")
 
 
 def make_categories(df, cols):

@@ -110,6 +110,19 @@ def main():
     a, c = show_result("model, no app clues", y, s_na, w)
     results["model_no_app"] = {"ap": a, "catch": c}
 
+    # ------------------------------------------------------------ 4b. without S5
+    if any(model.is_s5(c) for c in cols):
+        print("\n4b. MODEL WITHOUT S5 CALL/SMS CLUES (to measure what S5 adds)")
+        cols_ns = model.feature_columns(df, drop_s5=True)
+        cats_ns = model.make_categories(fit, cols_ns)
+        b_ns = model.train(fit, valid, cols_ns, cats_ns, rounds=args.max_rounds)
+        s_ns = b_ns.predict(model.encode(valid, cols_ns, cats_ns),
+                            num_iteration=b_ns.best_iteration or b_ns.current_iteration())
+        a, c = show_result("model, no S5 clues", y, s_ns, w)
+        results["model_no_s5"] = {"ap": a, "catch": c}
+        gain = results["model_all"]["ap"] - a
+        print(f"  S5 clues add {gain:+.4f} AP ({results['model_all']['ap']:.4f} vs {a:.4f})")
+
     # ------------------------------------------------------------ 5. final model
     print("\n5. FINAL MODEL (retrained on every labelled month)")
     final = model.train_final(df, cols, cats, best)
@@ -147,6 +160,8 @@ def main():
     print(f"  rules baseline AP     {results['rules']['ap']:.4f}")
     print(f"  model AP              {results['model_all']['ap']:.4f}")
     print(f"  model, no app clues   {results['model_no_app']['ap']:.4f}")
+    if "model_no_s5" in results:
+        print(f"  model, no S5 clues    {results['model_no_s5']['ap']:.4f}")
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min.")
 
 

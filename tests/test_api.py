@@ -148,3 +148,19 @@ def test_preview_signals_are_shown_but_not_scored(client, monkeypatch):
                                             scam_app_recent=True)).json()
     assert b["unknown_caller"] and b["scam_app_recent"]
     assert (a["score"], a["decision"]) == (b["score"], b["decision"])
+
+
+def test_s5_switches_scored_only_when_model_has_them(client):
+    from types import SimpleNamespace
+
+    from clearflag.api import apply_changes
+
+    scorer = client.app.state.scorer
+    assert scorer.scored_signals() == []          # mock model was trained without S5
+    req = SimpleNamespace(amount=None, on_call=None, screen_share=None, new_device=None,
+                          otp_login=None, new_payee_added=None, first_time_payee=None,
+                          unknown_caller=True, sms_link=True, features={})
+    row = apply_changes({}, req)
+    assert row["s5_new_caller_30m"] == 1 and row["s5_sms_link_60m"] == 1
+    fake = SimpleNamespace(cols=["amount", "s5_new_caller_30m", "s5_sms_link_60m"])
+    assert type(scorer).scored_signals(fake) == ["unknown_caller", "sms_link"]

@@ -93,3 +93,14 @@ def test_day_wording():
                               [1.0, 0.0], names)
     assert out[0]["text_en"] == "You started paying this person only 12 days ago"
     assert "ago ago" not in out[0]["text_en"]
+
+
+def test_s5_phone_reasons_come_first_in_both_languages():
+    names = ["s5_new_caller_30m", "s5_mins_since_new_caller", "s5_sms_link_60m",
+             "payee_n_prior"]
+    row = {"s5_new_caller_30m": 1, "s5_mins_since_new_caller": 4.0, "s5_sms_link_60m": 1,
+           "s5_mins_since_sms_link": 12.0, "payee_n_prior": 2}
+    out = explain.reasons_for(row, [0.5, 0.5, 0.3, 2.0], names)
+    assert [r["code"] for r in out] == ["UNKNOWN_CALLER", "SMS_LINK", "FRESH_RECEIVER"]
+    assert "4 minutes ago" in out[0]["text_en"] and "4 ನಿಮಿಷಗಳ ಹಿಂದೆ" in out[0]["text_kn"]
+    assert "12 minutes ago" in out[1]["text_en"]

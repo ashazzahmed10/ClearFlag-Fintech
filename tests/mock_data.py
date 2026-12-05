@@ -235,7 +235,40 @@ def make_mock(root, n_accounts=300, n_txn=40000, seed=7):
                      'complaint' source)
         TO '{p("payees/negative_registry.parquet")}' (FORMAT PARQUET)
     """)
+    # ---------------------------------------------------------- S5 scam artefacts
+    # K4 (2025-01-12 09:00) follows a call from a High-risk number at 08:50 that lasts
+    # 15 min (still going on), and an SMS link at 08:30. The 09:00:00 call (same second)
+    # and the 09:30 call come too late and must not count.
+    s5 = os.path.join(root, "S5_scam_artefacts")
+    os.makedirs(s5, exist_ok=True)
+    con.execute(f"""
+        COPY (
+          SELECT * FROM (VALUES
+            ('CL1', 'CUST_ACC_KNOWN', '+91900000BAD', TIMESTAMP '2025-01-12 08:50:00', 900, 'K4'),
+            ('CL2', 'CUST_ACC_KNOWN', '+91900000BAD', TIMESTAMP '2025-01-12 09:00:00', 60, NULL),
+            ('CL3', 'CUST_ACC_KNOWN', '+91900000NEW', TIMESTAMP '2025-01-12 09:30:00', 60, NULL),
+            ('CL4', 'CUST_ACC_KNOWN', '+91900000MOM', TIMESTAMP '2024-12-01 10:00:00', 120, NULL))
+            t(call_id, customer_id, caller_number, call_ts, duration_sec, linked_txn_id)
+          UNION ALL
+          SELECT 'CR' || txn_id, 'CUST_' || account_id, '+9190000' || (hash(account_id) % 50),
+                 txn_ts - INTERVAL 20 MINUTE, 200, NULL
+          FROM txn WHERE dc = 'D' AND hash(txn_id) % 40 = 0 AND account_id <> 'ACC_KNOWN'
+        ) TO '{os.path.join(s5, "calls.parquet")}' (FORMAT PARQUET)
+    """)
+    con.execute(f"""
+        COPY (SELECT * FROM (VALUES
+            ('M1', 'CUST_ACC_KNOWN', 'VK-KYCUPD', TIMESTAMP '2025-01-12 08:30:00', true),
+            ('M2', 'CUST_ACC_KNOWN', 'AD-BANK', TIMESTAMP '2024-11-01 08:30:00', false))
+            t(msg_id, customer_id, sender_id, sent_ts, has_link))
+        TO '{os.path.join(s5, "sms_messages.parquet")}' (FORMAT PARQUET)
+    """)
+    con.execute(f"""
+        COPY (SELECT * FROM (VALUES ('+91900000BAD', 'High'), ('+91900000MOM', 'Low'),
+                                    ('VK-KYCUPD', 'Very High')) t(phone_number, fri_tier))
+        TO '{os.path.join(s5, "phone_numbers.parquet")}' (FORMAT PARQUET)
+    """)
     con.close()
+
     return root
 
 

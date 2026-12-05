@@ -33,6 +33,8 @@ Every feature uses only information from **before** the payment, so the same log
 │   ├── 04_train_model.py       Steps 4-5: rules baseline, model, leaderboard file
 │   ├── 05_explain.py           Step 6: risk 0-100, allow/verify/hold, top-3 reasons (EN + KN)
 │   ├── 06_export_demo.py       Step 8: small extra files for live demos (demo_features, banks)
+│   ├── 07_write_submission.py  Step 7: leaderboard file from the saved model
+│   ├── 08_s5_features.py       Optional: S5 scam-call / SMS clues (--inspect first)
 │   └── serve_api.py            Step 8: start the API + demo page on your laptop
 ├── src/clearflag/
 │   ├── config.py               dates, channels, table paths: change settings here
@@ -97,7 +99,14 @@ The data is large (D5 alone has 67M transactions), so run on Kaggle where it alr
 !python scripts/06_export_demo.py --features outputs --out outputs
 ```
 
-The data folder is found automatically. If not, add `--data /kaggle/input/...`.
+Optional, S5 scam calls and SMS (add the organisers' S5 dataset as an input first). `--inspect` only looks and changes nothing; the second command adds the `s5_*` clues to the feature files, after which you rerun steps 5-7 (`04`, `05`, `06`):
+
+```bash
+!python scripts/08_s5_features.py --inspect --out outputs
+!python scripts/08_s5_features.py --features outputs --out outputs
+```
+
+The data folder is found automatically. If not, add `--data /kaggle/input/...` (and `--s5 /kaggle/input/...` for S5).
 Outputs (`features_train.parquet`, `features_eval.parquet`, logs) go to the `--out` folder. Download the `*_log.txt` files to share results.
 
 ## Running the API (on your laptop)
@@ -147,7 +156,7 @@ We use the organisers' synthetic banking data (5 banks, about 1M customers, Apr 
 - [x] LightGBM model: AP 0.56; riskiest 0.1% of payments hold 76% of frauds, top 1% hold 94% (`04_train_model.py`)
 - [x] Risk 0–100, allow/verify/hold and top-3 reasons in English and Kannada (`05_explain.py`). Kannada needs a native speaker's check
 - [x] Leaderboard file (`07_write_submission.py`, `txn_id,score`, gzipped for the FIH portal)
-- [ ] S5 call and message features (call from a risky number just before paying)
+- [ ] S5 call and message features: code ready (`08_s5_features.py`), waiting for a Kaggle run to measure the gain
 - [x] API + built-in demo page (`serve_api.py`)
 - [ ] Connect the customer app and bank dashboard (Musavir) to the API
 
